@@ -1,0 +1,3 @@
+# Reviewed: fake/test values (Phase 0 secret scan)
+92c18141e8291d063eae4bf98b6b7b6c98d82705:tests/test_output_sanitizer.py:generic-api-key:51
+tests/test_output_sanitizer.py:generic-api-key:51

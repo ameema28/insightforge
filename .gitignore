@@ -63,3 +63,16 @@ APPLY_NOTES.md
 
 # Duplicate Configs
 tests/pytest.ini
+
+# Secrets
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*service-account*.json
+*service_account*.json
+client_secret*.json
+application_default_credentials.json
+*credentials*.json
