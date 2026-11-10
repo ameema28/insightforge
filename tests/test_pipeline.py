@@ -15,12 +15,16 @@ from agents.report_writer import build_report_writer
 from agents.agent import root_agent as legacy_agent
 from tests.conftest import ScriptedLlm, fn_call, text
 
-# sha256 of each agent instruction at commit ff58430 (before Phase 2).
-ORIGINAL_PROMPT_SHA256 = {
+# sha256 of each agent instruction. Orchestrator, Data Scout and the legacy
+# agent are unchanged since commit ff58430 (before Phase 2). Analyst and
+# Report Writer were changed once, by approval, in the QA audit fixes (no
+# promises of statistics no tool computes; numbers only from tool outputs;
+# decline out-of-scope questions). Any other prompt edit fails this test.
+APPROVED_PROMPT_SHA256 = {
     "insightforge_orchestrator": "5b4849cee1e4a70a4a35ce1958d801beab313935cc3b7ad200dd130cd951677c",
     "data_scout": "205be2b99521bcf66ca1ea488c975ae75fe0838658dda509b02e4c094c7d758f",
-    "analyst": "da1488f2075783e0d53d4d95fc7a3345ae044ebe2dc014c9e10ebad62dfe8db6",
-    "report_writer": "1d647a65f77284ddefefe2493df09ba7b3502f14b4e6c4a6349f79c075758bb2",
+    "analyst": "d7b92ae8e81940e677976f20ca8af3014da275f42120aa591b723b1f489c98c8",
+    "report_writer": "eef7fbfc668bdf7cf4be8d4ed17c5850b70d7b9aee7fe687955adafacb502d62",
     "insightforge_v1": "27b530233c3ca684ea7ac2771a9d37596e93e5cf0dd6cc9dce89b553009c5635",
 }
 
@@ -47,10 +51,10 @@ def _scripted_models(csv_path):
     }
 
 
-def test_prompts_are_byte_identical_to_before_phase2():
+def test_prompts_match_approved_versions():
     built = [build_data_scout(), build_analyst(), build_report_writer()]
     for a in [orchestrator, legacy_agent, *orchestrator.sub_agents, *built]:
-        assert _sha(a.instruction) == ORIGINAL_PROMPT_SHA256[a.name], a.name
+        assert _sha(a.instruction) == APPROVED_PROMPT_SHA256[a.name], a.name
 
 
 def test_adk_web_entry_point_unchanged():

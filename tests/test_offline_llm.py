@@ -15,19 +15,45 @@ APP = str(Path(__file__).parent.parent / "app.py")
 AI_WORDING = re.compile(r"\bAI\b|Gemini|GPT|\bLLM\b|artificial intelligence", re.I)
 
 
+FAKE_KEY = "fake-key-for-tests-0000000000"  # not a real key; right shape only
+
+
 @pytest.mark.parametrize("env,expected", [
     ({}, "offline"),
-    ({"GOOGLE_API_KEY": "x"}, "live"),
-    ({"GEMINI_API_KEY": "x"}, "live"),
+    ({"GOOGLE_API_KEY": FAKE_KEY}, "live"),
+    ({"GEMINI_API_KEY": FAKE_KEY}, "live"),
     ({"GOOGLE_API_KEY": "  "}, "offline"),
-    ({"GOOGLE_API_KEY": "x", "INSIGHTFORGE_OFFLINE": "1"}, "offline"),
+    ({"GOOGLE_API_KEY": FAKE_KEY, "INSIGHTFORGE_OFFLINE": "1"}, "offline"),
     ({"GOOGLE_GENAI_USE_VERTEXAI": "true"}, "offline"),
+    # placeholders and too-short values count as "no key"
+    ({"GOOGLE_API_KEY": "your_google_api_key_here"}, "offline"),
+    ({"GEMINI_API_KEY": "YOUR-GEMINI-KEY"}, "offline"),
+    ({"GOOGLE_API_KEY": "paste_your_key_here_please_ok_here"}, "offline"),
+    ({"GOOGLE_API_KEY": "<your key>"}, "offline"),
+    ({"GOOGLE_API_KEY": "x"}, "offline"),
+    ({"GOOGLE_API_KEY": "x" * 40}, "offline"),
+    ({"GOOGLE_API_KEY": "changeme"}, "offline"),
+    ({"GOOGLE_API_KEY": "\t \n"}, "offline"),
+    ({"GOOGLE_API_KEY": "your_google_api_key_here", "GEMINI_API_KEY": FAKE_KEY}, "live"),
 ])
 def test_mode_selection(monkeypatch, env, expected):
     monkeypatch.delenv("INSIGHTFORGE_OFFLINE", raising=False)
     for k, v in env.items():
         monkeypatch.setenv(k, v)
     assert get_mode() == expected
+
+
+def test_placeholder_key_gives_offline_app_without_showing_the_value(monkeypatch):
+    monkeypatch.setenv("GOOGLE_API_KEY", "your_google_api_key_here")
+    st.cache_resource.clear()
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    warnings = [w.value for w in at.sidebar.warning]
+    assert "Offline demo mode (no valid Gemini key set)" in warnings
+    assert not at.sidebar.success
+    shown = [e.value for kind in (at.markdown, at.info, at.warning, at.success, at.text,
+                                  at.caption) for e in kind]
+    assert not any("your_google_api_key_here" in str(v) for v in shown)
+    st.cache_resource.clear()
 
 
 def test_make_pipeline_live_uses_configured_model_name():

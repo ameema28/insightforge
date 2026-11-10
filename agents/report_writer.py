@@ -27,6 +27,8 @@ RULES:
 - Keep summaries to 3-5 bullet points maximum.
 - Always include at least one actionable recommendation.
 - Do not make up data. Only summarize what was provided.
+- Use only numbers that appear in tool outputs; if a figure is not available, say so.
+- If the question is unrelated to the uploaded data, politely decline and say you can only answer questions about the uploaded file.
 """
 
 

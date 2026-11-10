@@ -16,7 +16,7 @@ APP = str(Path(__file__).parent.parent / "app.py")
 SAMPLE = str(Path(__file__).parent.parent / "sample_sales.csv")
 
 
-def _scripted_pipeline_factory(real_cls):
+def _scripted_pipeline_factory(real_cls, analyst_text="analyst says hi"):
     def factory(*args, **kwargs):
         def models():
             return {
@@ -26,7 +26,7 @@ def _scripted_pipeline_factory(real_cls):
                 "analyst": ScriptedLlm(script=[
                     lambda req: fn_call("generate_chart", file_path=_file_in(req),
                                         x_column="Product", y_column="Revenue"),
-                    text("analyst says hi")], requests=[]),
+                    text(analyst_text)], requests=[]),
                 "report_writer": ScriptedLlm(script=[text("writer says hi")], requests=[]),
             }
         kwargs["models"] = models()
@@ -56,7 +56,15 @@ def _all_markdown(at) -> str:
 
 def test_app_loads_without_errors(app):
     assert not app.exception
-    assert any("pick a sample" in i.value for i in app.info)
+    assert any("start with a sample" in i.value for i in app.info)
+
+
+def test_sample_buttons_in_main_area_for_phones(app):
+    """On phones the sidebar starts collapsed, so samples are also in the main area."""
+    app.button(key="main_sample_demo_messy_sales.csv").click().run()
+    assert not app.exception
+    assert app.session_state["file_label"] == "Messy sales demo (demo_messy_sales.csv)"
+    assert not [b for b in app.button if b.key and b.key.startswith("main_sample_")]
 
 
 def test_question_without_file_asks_for_one(app):
@@ -77,6 +85,20 @@ def test_sample_button_then_question_runs_all_three_agents(app):
     assert "Data Scout · tool data_quality_report ·" in trace
     assert "Analyst · tool generate_chart ·" in trace
     assert "Report Writer · model ·" in trace
+
+
+def test_dollar_amounts_escaped_and_chart_placeholder_hidden(monkeypatch):
+    st.cache_resource.clear()
+    said = f"East had $1,200 and West $3,400. {pipeline_mod.CHART_PLACEHOLDER}"
+    monkeypatch.setattr(pipeline_mod, "InsightForgePipeline", _scripted_pipeline_factory(
+        pipeline_mod.InsightForgePipeline, analyst_text=said))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.button(key="sample_sample_sales.csv").click().run()
+    at.chat_input[0].set_value("Show revenue by region").run()
+    answer = at.session_state["messages"][-1]["content"]
+    assert r"East had \$1,200 and West \$3,400." in answer
+    assert pipeline_mod.CHART_PLACEHOLDER not in answer
+    st.cache_resource.clear()
 
 
 def test_injection_is_blocked_before_pipeline(app):

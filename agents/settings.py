@@ -7,6 +7,7 @@ environment without code changes.
 """
 
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -68,15 +69,19 @@ def upload_ttl_seconds() -> int:
     return 60 * get_int("UPLOAD_TTL_MIN", 60)
 
 
-def data_roots() -> list[Path]:
-    """Folders the data tools may read from (INSIGHTFORGE_DATA_ROOTS, os.pathsep-separated).
+SAMPLE_DATA_FILES = ("sample_sales.csv", "demo_messy_sales.csv")
 
-    Default: the repo folder (bundled sample files) and the upload folder.
+
+def data_roots() -> list[Path]:
+    """Files and folders the data tools may read (INSIGHTFORGE_DATA_ROOTS, os.pathsep-separated).
+
+    Default: the two bundled sample files and the upload folder. Nothing else
+    in the app folder (e.g. requirements.txt) is readable by the tools.
     """
     raw = os.getenv("INSIGHTFORGE_DATA_ROOTS", "").strip()
     if raw:
         return [Path(p) for p in raw.split(os.pathsep) if p.strip()]
-    return [PROJECT_ROOT, upload_dir()]
+    return [*(PROJECT_ROOT / f for f in SAMPLE_DATA_FILES), upload_dir()]
 
 
 def max_question_chars() -> int:
@@ -125,13 +130,34 @@ def _truthy(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in ("1", "true", "yes", "on")
 
 
-def get_mode() -> str:
-    """'live' when a Gemini API key is set, else 'offline'.
+KEY_VARS = ("GOOGLE_API_KEY", "GEMINI_API_KEY")
+MIN_KEY_LENGTH = 20
+_PLACEHOLDER_KEY = re.compile(
+    r"^(your[\W_].*|.*[\W_]here|<.*>|\$\{.*\}|changeme|change[\W_]me|placeholder|"
+    r"none|null|todo|(.)\2*)$",
+    re.I,
+)
 
+
+def looks_like_key(value: str) -> bool:
+    """True if `value` could be a real API key: not empty, not a template
+    placeholder such as 'your_google_api_key_here', and not too short.
+    The value itself is never logged or shown."""
+    value = (value or "").strip()
+    return len(value) >= MIN_KEY_LENGTH and not _PLACEHOLDER_KEY.match(value)
+
+
+def has_valid_gemini_key() -> bool:
+    return any(looks_like_key(os.getenv(v, "")) for v in KEY_VARS)
+
+
+def get_mode() -> str:
+    """'live' when a usable Gemini API key is set, else 'offline'.
+
+    Empty, whitespace, placeholder or too-short values count as no key.
     INSIGHTFORGE_OFFLINE=1 forces offline mode even when a key is set.
     Vertex AI / ADC credentials alone are not supported and give 'offline'.
     """
     if _truthy("INSIGHTFORGE_OFFLINE"):
         return "offline"
-    has_key = any(os.getenv(v, "").strip() for v in ("GOOGLE_API_KEY", "GEMINI_API_KEY"))
-    return "live" if has_key else "offline"
+    return "live" if has_valid_gemini_key() else "offline"

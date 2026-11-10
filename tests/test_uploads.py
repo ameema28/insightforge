@@ -85,7 +85,26 @@ def test_allowed_extensions_never_include_unsupported(monkeypatch):
 
 def test_default_data_roots(monkeypatch):
     monkeypatch.delenv("INSIGHTFORGE_DATA_ROOTS")
-    assert data_roots() == [REPO.resolve(), upload_dir()]
+    assert data_roots() == [REPO.resolve() / "sample_sales.csv",
+                            REPO.resolve() / "demo_messy_sales.csv", upload_dir()]
+
+
+def test_default_roots_allow_samples_and_uploads_only(monkeypatch, tmp_path):
+    monkeypatch.delenv("INSIGHTFORGE_DATA_ROOTS")
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path))
+    up = tmp_path / "sess" / "a.csv"
+    up.parent.mkdir()
+    up.write_bytes(CSV)
+    assert _validate_file_path(str(REPO / "demo_messy_sales.csv"))[0]
+    assert _validate_file_path(str(up))[0]
+    # other files in the app folder are not readable by the tools
+    assert data_quality_report(str(REPO / "requirements.txt")).startswith("SECURITY_ERROR")
+
+
+def test_errors_show_file_name_not_server_path(tmp_path):
+    missing = tmp_path / "secret_dir" / "gone.csv"
+    for out in (analyze_csv(str(missing)), data_quality_report(str(missing))):
+        assert "gone.csv" in out and "secret_dir" not in out and str(tmp_path) not in out
 
 
 def test_tools_refuse_paths_outside_roots(tmp_path, monkeypatch):

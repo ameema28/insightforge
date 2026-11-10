@@ -86,7 +86,13 @@ def detect_delimiter(path: str, encoding: str) -> str:
 # Loading
 # --------------------------------------------------------------------------- #
 def _coerce_types(df: pd.DataFrame) -> pd.DataFrame:
-    """Attempt lightweight, safe type inference on object columns."""
+    """Attempt lightweight, safe type inference on object columns.
+
+    Values that can't be parsed as the inferred type become missing. Their
+    count per column is kept in df.attrs["unreadable"].
+    """
+    unreadable: Dict[str, int] = {}
+    df.attrs["unreadable"] = unreadable
     for col in df.columns:
         # pandas <3 uses 'object' for text; pandas 3.x may use the new 'str' dtype.
         is_texty = df[col].dtype == object or str(df[col].dtype) in ("str", "string")
@@ -97,6 +103,7 @@ def _coerce_types(df: pd.DataFrame) -> pd.DataFrame:
         num = pd.to_numeric(s, errors="coerce")
         if num.notna().sum() >= max(1, int(0.9 * s.notna().sum())) and s.notna().any():
             df[col] = num
+            unreadable[str(col)] = int(s.notna().sum() - num.notna().sum())
             continue
         # Try datetime (only if it looks date-ish to avoid false positives)
         sample = s.dropna().astype(str).head(20)
@@ -107,6 +114,8 @@ def _coerce_types(df: pd.DataFrame) -> pd.DataFrame:
                 dt = pd.to_datetime(s, errors="coerce")
             if dt.notna().sum() >= max(1, int(0.9 * s.notna().sum())):
                 df[col] = dt
+                unreadable[str(col)] = int(s.notna().sum() - dt.notna().sum())
+    df.attrs["unreadable"] = unreadable
     return df
 
 
@@ -122,7 +131,7 @@ def load_dataframe(
     surface a clean message instead of a raw traceback.
     """
     if not path or not os.path.isfile(path):
-        raise ValueError(f"File not found: {path}")
+        raise ValueError(f"File not found: {os.path.basename(str(path or ''))}")
 
     ext = os.path.splitext(path)[1].lower()
     size = os.path.getsize(path)
@@ -168,7 +177,7 @@ def load_dataframe(
     df.columns = [str(c).strip() for c in df.columns]
     df = _coerce_types(df)
 
-    profile = profile_dataframe(df)
+    profile = profile_dataframe(df, unreadable=df.attrs.get("unreadable"))
     profile["source"] = meta
     return df, profile
 
@@ -176,23 +185,34 @@ def load_dataframe(
 # --------------------------------------------------------------------------- #
 # Profiling + data-quality score
 # --------------------------------------------------------------------------- #
-def profile_dataframe(df: pd.DataFrame) -> Dict[str, Any]:
-    """Compute a schema + data-quality profile with a 0-100 score."""
+def profile_dataframe(
+    df: pd.DataFrame, unreadable: Optional[Dict[str, int]] = None
+) -> Dict[str, Any]:
+    """Compute a schema + data-quality profile with a 0-100 score.
+
+    "missing" counts every cell that is missing after type inference: empty or
+    NA cells plus values that couldn't be parsed (`unreadable`, per column).
+    """
+    unreadable = unreadable or {}
     n_rows = int(len(df))
     n_cols = int(df.shape[1])
     total_cells = max(1, n_rows * n_cols)
 
     columns: List[Dict[str, Any]] = []
     total_missing = 0
+    total_unreadable = 0
     for col in df.columns:
         s = df[col]
         missing = int(s.isna().sum())
+        bad = int(unreadable.get(str(col), 0))
         total_missing += missing
+        total_unreadable += bad
         nunique = int(s.nunique(dropna=True))
         col_info = {
             "name": str(col),
             "dtype": str(s.dtype),
             "missing": missing,
+            "unreadable": bad,
             "missing_pct": round(100 * missing / max(1, n_rows), 2),
             "unique": nunique,
             "unique_pct": round(100 * nunique / max(1, n_rows), 2),
@@ -249,10 +269,18 @@ def profile_dataframe(df: pd.DataFrame) -> Dict[str, Any]:
     flags: List[str] = []
     if total_missing:
         worst = max(columns, key=lambda c: c["missing_pct"])
-        flags.append(
-            f"{total_missing} missing cells; worst column "
-            f"'{worst['name']}' ({worst['missing_pct']}% missing)"
-        )
+        if total_unreadable:
+            flags.append(
+                f"{total_missing} missing or unreadable cells "
+                f"({total_missing - total_unreadable} empty or NA, "
+                f"{total_unreadable} unreadable values); worst column "
+                f"'{worst['name']}' ({worst['missing_pct']}% missing or unreadable)"
+            )
+        else:
+            flags.append(
+                f"{total_missing} missing cells; worst column "
+                f"'{worst['name']}' ({worst['missing_pct']}% missing)"
+            )
     if dup_rows:
         flags.append(f"{dup_rows} duplicate row(s)")
     const_cols = [c["name"] for c in columns if n_rows > 1 and c["unique"] <= 1]
@@ -267,6 +295,8 @@ def profile_dataframe(df: pd.DataFrame) -> Dict[str, Any]:
         "columns": columns,
         "duplicate_rows": dup_rows,
         "total_missing": total_missing,
+        "total_unreadable": total_unreadable,
+        "total_empty": total_missing - total_unreadable,
         "dimensions": dims,
         "quality_score": quality_score,
         "quality_grade": grade,
@@ -307,7 +337,9 @@ def profile_to_text(profile: Dict[str, Any]) -> str:
         sample = ", ".join(c["sample"]) if c["sample"] else "—"
         lines.append(
             f"  {c['name']} :: {c['dtype']} | "
-            f"missing {c['missing_pct']}% | unique {c['unique']} | e.g. {sample}"
+            f"missing {c['missing_pct']}%"
+            + (f" (incl. {c['unreadable']} unreadable)" if c.get("unreadable") else "")
+            + f" | unique {c['unique']} | e.g. {sample}"
         )
     lines.append("")
     lines.append("FLAGS")

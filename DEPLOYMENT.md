@@ -13,7 +13,7 @@ steps in order and check each result.
 ## Settings (environment variables)
 | Variable | Default | Meaning |
 |---|---|---|
-| `GOOGLE_API_KEY` (or `GEMINI_API_KEY`) | unset | Gemini key. Unset = offline demo mode. Set via Secret Manager only. |
+| `GOOGLE_API_KEY` (or `GEMINI_API_KEY`) | unset | Gemini key. Unset, empty, a template placeholder (e.g. `your_..._here`) or shorter than 20 characters = offline demo mode. Set via Secret Manager only. |
 | `GEMINI_MODEL` | `gemini-2.5-flash` | Model used by every agent. Change it here if a model is retired; no code change needed. |
 | `INSIGHTFORGE_OFFLINE` | unset | `1` forces offline mode even when a key is set. |
 | `RATE_LIMIT_PER_MIN` | `3` | Questions per browser session per minute. |
@@ -25,11 +25,18 @@ steps in order and check each result.
 | `MAX_ROWS` | `50000` | Most rows in an upload. |
 | `ALLOWED_EXTENSIONS` | `csv,xlsx` | Upload types (only csv, tsv, txt, xlsx are ever accepted). |
 | `UPLOAD_DIR` | `<tmp>/insightforge-uploads` | Upload folder (one sub-folder per browser session). |
-| `UPLOAD_TTL_MIN` / `SESSION_TTL_MIN` | `60` / `60` | Idle time before uploads / sessions are deleted. |
+| `UPLOAD_TTL_MIN` / `SESSION_TTL_MIN` | `60` / `60` | Idle time before uploads / sessions are deleted. A session's upload folder counts as in use while it keeps asking questions; an expired session's uploads are deleted with it. |
+| `INSIGHTFORGE_DATA_ROOTS` | the two bundled sample files + `UPLOAD_DIR` | Files/folders the data tools may read (`os.pathsep`-separated). Nothing else in the app folder is readable. |
+
+The image starts Streamlit with `--client.toolbarMode=viewer` (no developer toolbar or Deploy button), `--client.showErrorDetails=none` (no tracebacks in the browser), `--server.fileWatcherType=none` and `--logger.hideWelcomeMessage=true` (no startup URL banner, which in headless mode would also look up the public IP with an outbound request).
 
 ## What the limits do and don't protect
-- A question first **reserves** `MAX_LLM_CALLS_PER_QUESTION` calls from the global budget. If the per-minute or per-day budget can't cover it, the question is refused up front with a friendly message, so it never stops half-way. Afterwards the reservation drops to the calls actually made (about 5 per question).
-- With the defaults (10 per minute, 8 reserved per question) the whole site handles **about one question per minute**.
+- In live mode a question first **reserves** `MAX_LLM_CALLS_PER_QUESTION` calls from the global budget. Afterwards the reservation drops to the calls actually made (about 5 per question).
+- If the per-minute or per-day budget can't cover a question, it is **not sent to Gemini**. It is answered in offline demo mode instead (deterministic templates over pandas, no language model), and the answer says so. A question never stops half-way.
+- With the defaults (10 per minute, 8 reserved per question), about **one live (Gemini) answer per minute** for the whole site; further questions in that minute get labelled offline answers.
+- Offline mode (no valid key) makes no Gemini calls and doesn't use the global budget. The per-session limit (`RATE_LIMIT_PER_MIN`) still applies.
+- Over the per-session limit, the visitor sees: "You've asked 3 questions in the last minute. Please wait a moment and try again."
+- Text in uploaded data that looks like an instruction to the model (same patterns as the question check) is replaced in tool results before the model sees it. This is a regex list, not a complete defence.
 - **The per-session limit can be bypassed:** opening a new browser session (for example, reloading the page) starts a fresh per-session counter. **The global per-minute and per-day caps are the real protection.**
 - The global counters live in memory in the single instance. They reset when the instance restarts (with `--min-instances=0` that happens after it scales to zero). So the daily cap is a soft cap. The hard backstop is the quota on your Gemini API key; check it in Google AI Studio.
 

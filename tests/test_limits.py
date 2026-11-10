@@ -15,7 +15,7 @@ from security.guardrails import (
     check_question_length,
     rate_limiter,
 )
-from tests.conftest import ScriptedLlm, text
+from tests.conftest import ScriptedLlm, fn_call, text
 
 APP = str(Path(__file__).parent.parent / "app.py")
 
@@ -94,11 +94,33 @@ def test_refused_question_makes_no_model_call(sample_csv):
     assert not pipe.has_session("s")
 
 
-def test_budget_settles_to_actual_calls(sample_csv):
-    pipe = make_pipeline("offline")
+def _scripted_models():
+    def file_in(req):
+        return req.contents[0].parts[0].text.split("(File:")[1].rsplit(")", 1)[0].strip()
+
+    return {
+        "data_scout": ScriptedLlm(script=[
+            lambda r: fn_call("data_quality_report", file_path=file_in(r)), text("scout")],
+            requests=[]),
+        "analyst": ScriptedLlm(script=[
+            lambda r: fn_call("analyze_csv", file_path=file_in(r)), text("analyst")], requests=[]),
+        "report_writer": ScriptedLlm(script=[text("writer")], requests=[]),
+    }
+
+
+def test_live_budget_settles_to_actual_calls(sample_csv):
+    pipe = InsightForgePipeline(models=_scripted_models(), mode="live")
     result = pipe.run("s", "How many rows?", sample_csv)
     assert result.llm_calls == 5  # Scout 2 + Analyst 2 + Writer 1
     assert pipe.budget.used_last_minute() == 5
+
+
+def test_offline_uses_no_global_budget(sample_csv):
+    budget = GlobalLlmBudget(per_minute=10, per_day=10)
+    pipe = make_pipeline("offline", budget=budget)
+    for _ in range(3):
+        assert pipe.run("s", "How many rows?", sample_csv).llm_calls == 5
+    assert budget.used_last_minute() == 0
 
 
 def test_startup_validation(monkeypatch):
@@ -128,19 +150,73 @@ def _ask(at, q):
     return "\n".join(m.value for m in at.markdown)
 
 
-def test_app_refuses_long_question_and_spent_budget(monkeypatch):
-    monkeypatch.setenv("GLOBAL_LLM_CALLS_PER_MIN", "8")
-    monkeypatch.setenv("GLOBAL_LLM_CALLS_PER_DAY", "8")
+def _real_defaults(monkeypatch):
+    for v in ("GLOBAL_LLM_CALLS_PER_MIN", "GLOBAL_LLM_CALLS_PER_DAY",
+              "MAX_LLM_CALLS_PER_QUESTION", "RATE_LIMIT_PER_MIN"):
+        monkeypatch.delenv(v, raising=False)
+
+
+def test_fresh_app_offline_answers_three_questions_in_a_row(monkeypatch):
+    """Regression: offline mode used to spend the shared model-call budget, so
+    the 2nd question on a fresh container was refused as 'busy'."""
+    _real_defaults(monkeypatch)
     st.cache_resource.clear()
     at = AppTest.from_file(APP, default_timeout=60).run()
+    at.button(key="sample_demo_messy_sales.csv").click().run()
+    for q in ("What is the data quality of this file?",
+              "Show amount by product as a bar chart", "How many rows?"):
+        md = _ask(at, q)
+    assert md.count("**Data Scout**") == 3
+    assert "busy" not in md and "model calls" not in md
+    assert len(at.get("imgs")) == 1
+    # the per-session limit (3/min) still applies, with a plain message
+    md = _ask(at, "How many columns?")
+    assert "You've asked 3 questions in the last minute" in md
+    assert md.count("**Data Scout**") == 3 and "model" not in _last_answer(at)
+    st.cache_resource.clear()
+
+
+def _live_scripted(monkeypatch):
+    """Live mode with scripted models (no network, no real key)."""
+    import agents.pipeline as pipeline_mod
+
+    real = pipeline_mod.InsightForgePipeline
+
+    def factory(*args, **kwargs):
+        if kwargs.get("mode") == "live":
+            kwargs["models"] = _scripted_models()
+        return real(*args, **kwargs)
+
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-fake-key-not-real-0000000000")
+    monkeypatch.setattr(pipeline_mod, "InsightForgePipeline", factory)
+
+
+def _last_answer(at) -> str:
+    return [m for m in at.session_state["messages"] if m["role"] == "assistant"][-1]["content"]
+
+
+@pytest.mark.parametrize("per_min,per_day,which", [("8", "8", "daily"),
+                                                    ("8", "200", "per-minute")])
+def test_app_live_budget_spent_falls_back_to_offline(monkeypatch, per_min, per_day, which):
+    _live_scripted(monkeypatch)
+    monkeypatch.setenv("GLOBAL_LLM_CALLS_PER_MIN", per_min)
+    monkeypatch.setenv("GLOBAL_LLM_CALLS_PER_DAY", per_day)
+    st.cache_resource.clear()
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    assert at.sidebar.success  # live mode
     at.button(key="sample_sample_sales.csv").click().run()
 
     md = _ask(at, "x" * 501)
     assert "under 500 characters" in md and "**Data Scout**" not in md
 
-    md = _ask(at, "How many rows?")
-    assert "**Data Scout**" in md
-    md = _ask(at, "How many columns?")
-    assert "daily usage limit" in md
-    assert md.count("**Data Scout**") == 1  # second question never started
+    _ask(at, "How many rows?")
+    first = _last_answer(at)
+    assert "scout" in first and "offline demo mode" not in first  # live (scripted)
+
+    _ask(at, "How many columns?")
+    second = _last_answer(at)
+    assert f"shared {which} limit has been reached" in second
+    assert "**offline demo mode**" in second
+    assert "Data profile (robust loader)" in second  # offline template answer
+    assert "busy right now" not in second and "Please try again" not in second
     st.cache_resource.clear()

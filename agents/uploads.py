@@ -75,6 +75,13 @@ def save_upload(session_id: str, filename: str, data: bytes) -> str:
     return str(path)
 
 
+def touch_session(session_id: str) -> None:
+    """Mark a session's upload folder as in use, so the age sweep keeps it."""
+    d = upload_dir() / session_id
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,64}", session_id or "") and d.is_dir():
+        d.touch()
+
+
 def sweep_old_uploads(max_age_seconds: float) -> int:
     """Delete session upload folders not modified for `max_age_seconds`."""
     base = upload_dir()

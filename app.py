@@ -7,6 +7,7 @@ question about a file runs the in-process ADK pipeline
 """
 
 import os
+import re
 import sys
 import uuid
 from pathlib import Path
@@ -19,7 +20,7 @@ load_dotenv()
 
 import streamlit as st
 from agents.offline_llm import OFFLINE_LABEL
-from agents.pipeline import make_pipeline
+from agents.pipeline import CHART_PLACEHOLDER, make_pipeline
 from agents.settings import (
     allowed_extensions,
     get_gemini_model,
@@ -30,12 +31,19 @@ from agents.settings import (
     session_ttl_seconds,
     upload_ttl_seconds,
 )
-from agents.uploads import UploadError, remove_session_files, save_upload, sweep_old_uploads
+from agents.uploads import (
+    UploadError,
+    remove_session_files,
+    save_upload,
+    sweep_old_uploads,
+    touch_session,
+)
 from security.guardrails import (
     BudgetExceeded,
     check_question_length,
+    injection_guardrail,
+    rate_limiter,
     sanitize_output,
-    validate_input,
 )
 
 SAMPLE_FILES = {
@@ -52,7 +60,7 @@ st.set_page_config(
     page_title="InsightForge",
     page_icon="🔍",
     layout="wide",
-    initial_sidebar_state="expanded",
+    initial_sidebar_state="auto",  # collapsed on phones, open on desktop
 )
 
 st.markdown(
@@ -75,6 +83,15 @@ st.markdown(
         background: #f6f8fa; border: 1px solid #e5e9ef;
         border-radius: 12px; padding: 12px 14px;
     }
+    /* Phones and short windows: keep the chat reachable without long scrolling. */
+    @media (max-width: 640px), (max-height: 640px) {
+        .block-container { padding-top: 1rem; padding-left: 1rem; padding-right: 1rem; }
+        .if-hero { padding: 12px 16px; margin-bottom: 10px; border-radius: 12px; }
+        .if-hero h1 { font-size: 1.3rem; }
+        .if-hero p  { font-size: .85rem; margin-top: 4px; }
+        .if-hero .if-pills { display: none; }
+        div[data-testid="stMetric"] { padding: 6px 10px; }
+    }
     </style>
     """,
     unsafe_allow_html=True,
@@ -88,6 +105,23 @@ MODE = get_mode()
 def get_pipeline():
     """One pipeline (Runner + session service) per server process."""
     return make_pipeline(MODE)
+
+
+@st.cache_resource
+def _offline_fallback_pipeline():
+    return make_pipeline("offline")
+
+
+def get_offline_pipeline():
+    """Offline pipeline used when the live model budget is used up."""
+    return get_pipeline() if MODE == "offline" else _offline_fallback_pipeline()
+
+
+def fallback_note(error: BudgetExceeded) -> str:
+    which = "daily" if error.kind == "day" else "per-minute"
+    return (f"⏳ The live model's shared {which} limit has been reached, so this answer "
+            "was made in **offline demo mode** (fixed templates over pandas "
+            "computations; no language model).")
 
 
 def initialize_session() -> None:
@@ -150,7 +184,7 @@ def render_sidebar() -> None:
         if MODE == "live":
             st.success(f"Live mode: Gemini ({get_gemini_model()})")
         else:
-            st.warning("Offline demo mode (no Gemini key set)")
+            st.warning("Offline demo mode (no valid Gemini key set)")
         st.text(f"Session: {st.session_state.session_id[:8]}")
         st.text(f"File: {st.session_state.file_label or 'none'}")
         st.markdown("---")
@@ -173,6 +207,8 @@ def render_sidebar() -> None:
             st.session_state.queued_prompt = None
             st.session_state.last_trace = None
             get_pipeline().end_session(st.session_state.session_id)
+            if MODE == "live":
+                _offline_fallback_pipeline().end_session(st.session_state.session_id)
             remove_session_files(st.session_state.session_id)
             st.session_state.upload_error = None
             st.session_state.session_id = uuid.uuid4().hex
@@ -197,7 +233,7 @@ def render_hero() -> None:
         <div class="if-hero">
           <h1>🔍 InsightForge</h1>
           <p>{HERO_LIVE if MODE == "live" else HERO_OFFLINE}</p>
-          <div style="margin-top:12px">
+          <div class="if-pills" style="margin-top:12px">
             <span class="if-pill">Google ADK</span>
             <span class="if-pill">Data-Quality Scoring</span>
             <span class="if-pill">Security Guardrails</span>
@@ -208,25 +244,45 @@ def render_hero() -> None:
     )
 
 
+@st.cache_data(max_entries=64, show_spinner=False)
+def file_summary(path: str, mtime: float) -> dict:
+    """Header metrics for a file; cached per (path, mtime) so a rerun doesn't
+    re-parse the file."""
+    from agents.data_loader import load_dataframe
+
+    _df, profile = load_dataframe(path)
+    return {
+        "rows": profile["rows"],
+        "cols": profile["cols"],
+        "score": profile["quality_score"],
+        "grade": profile["quality_grade"],
+        "flags": len([f for f in profile["flags"] if "no major" not in f.lower()]),
+    }
+
+
 def render_file_stats() -> None:
     fp = st.session_state.file_path
     if not fp or not os.path.isfile(fp):
         return
     try:
-        from agents.data_loader import load_dataframe
-        _df, profile = load_dataframe(fp)
+        s = file_summary(fp, os.path.getmtime(fp))
     except Exception:
         return
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Rows", f"{profile['rows']:,}")
-    c2.metric("Columns", profile["cols"])
-    c3.metric("Quality Score", f"{profile['quality_score']}/100", help=profile["quality_grade"])
-    c4.metric("Flags", len([f for f in profile["flags"] if "no major" not in f.lower()]))
+    c1.metric("Rows", f"{s['rows']:,}")
+    c2.metric("Columns", s["cols"])
+    c3.metric("Quality Score", f"{s['score']}/100", help=s["grade"])
+    c4.metric("Flags", s["flags"])
 
 
 def render_example_prompts() -> None:
     if not st.session_state.file_path:
-        st.info("👈 Upload a CSV/Excel file or pick a sample in the sidebar to begin.")
+        st.info("Upload a CSV/Excel file in the sidebar, or start with a sample:")
+        cols = st.columns(len(SAMPLE_FILES))
+        for col, (label, name) in zip(cols, SAMPLE_FILES.items()):
+            if col.button(f"📄 {label}", key=f"main_sample_{name}"):
+                use_file(str(project_root / name), f"{label} ({name})")
+                st.rerun()
         return
     st.caption("Try one of these:")
     c1, c2, c3, c4 = st.columns(4)
@@ -248,8 +304,25 @@ def display_message(msg: dict) -> None:
         st.image(img)
 
 
+_UNESCAPED_DOLLAR = re.compile(r"(?<!\\)\$")
+
+
+def clean_agent_text(text: str) -> str:
+    """Make agent text safe to show with st.markdown.
+
+    - Removes the chart placeholder the model sees instead of the image (a
+      model told to return the tool output may repeat it word for word).
+    - Escapes `$`, so two amounts like "$1,200 and $3,400" aren't rendered
+      as a LaTeX formula.
+    """
+    text = text.replace(CHART_PLACEHOLDER, "").strip() or "(chart shown below)"
+    return _UNESCAPED_DOLLAR.sub(r"\\$", text)
+
+
 def format_sections(sections: list[tuple[str, str]]) -> str:
-    return "\n\n".join(f"**{AGENT_LABELS.get(a, a)}**\n\n{t}" for a, t in sections)
+    return "\n\n".join(
+        f"**{AGENT_LABELS.get(a, a)}**\n\n{clean_agent_text(t)}" for a, t in sections
+    )
 
 
 def format_step(step: dict) -> str:
@@ -267,6 +340,9 @@ def add_assistant(content: str, images=None) -> None:
 
 
 def process_prompt(prompt: str) -> None:
+    prompt = (prompt or "").strip()
+    if not prompt:
+        return  # whitespace only: nothing to answer, no limit used
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
@@ -276,25 +352,39 @@ def process_prompt(prompt: str) -> None:
         add_assistant(f"✋ {length_msg}")
         return
 
-    is_valid, validation_msg = validate_input(prompt, st.session_state.session_id)
-    if not is_valid:
-        add_assistant(f"🛡️ {validation_msg}")
+    is_safe, reason = injection_guardrail.check(prompt)
+    if not is_safe:
+        add_assistant(f"🛡️ SECURITY_BLOCKED: {reason}")
+        return
+    allowed, limit_msg = rate_limiter.check(st.session_state.session_id)
+    if not allowed:
+        add_assistant(f"⏳ {limit_msg}")
         return
 
     if not st.session_state.file_path:
         add_assistant("Please upload a file or pick a sample dataset in the sidebar first.")
         return
 
+    sid, fp = st.session_state.session_id, st.session_state.file_path
+    touch_session(sid)
+    sweep_old_uploads(upload_ttl_seconds())
     pipeline = get_pipeline()
-    pipeline.sweep_idle(session_ttl_seconds())
+    pipeline.sweep_idle(session_ttl_seconds(), on_expire=remove_session_files)
+    if MODE == "live":
+        _offline_fallback_pipeline().sweep_idle(session_ttl_seconds())
+    if not os.path.isfile(fp):
+        st.session_state.file_path = st.session_state.file_label = None
+        add_assistant("Your uploaded file has expired. Please upload it again or pick a sample.")
+        return
+    note = ""
     with st.spinner("Running Data Scout → Analyst → Report Writer..."):
         try:
-            result = pipeline.run(
-                st.session_state.session_id, prompt, st.session_state.file_path
-            )
-        except BudgetExceeded as e:
-            add_assistant(f"⏳ {e}")
-            return
+            try:
+                result = pipeline.run(sid, prompt, fp)
+            except BudgetExceeded as e:
+                # Live budget used up: answer this question offline, labelled.
+                note = fallback_note(e)
+                result = get_offline_pipeline().run(sid, prompt, fp)
         except Exception as e:
             add_assistant(f"Error: the pipeline failed ({type(e).__name__}).")
             return
@@ -302,7 +392,7 @@ def process_prompt(prompt: str) -> None:
     text, was_flagged = sanitize_output(format_sections(result.sections) or "(no text returned)")
     if was_flagged:
         st.warning("Output contained potentially unsafe content and was sanitized.")
-    add_assistant(text, result.images)
+    add_assistant(f"{note}\n\n{text}" if note else text, result.images)
     st.session_state.last_trace = [format_step(s) for s in result.steps]
 
 

@@ -81,7 +81,14 @@ class TestRateLimiter:
         limiter.check("test_session")
         allowed, message = limiter.check("test_session")
         assert not allowed
-        assert "Rate limit exceeded" in message
+        assert message == ("You've asked 2 questions in the last minute. "
+                           "Please wait a moment and try again.")
+        assert "model" not in message
+
+    def test_limit_message_other_window(self):
+        limiter = RateLimiter(max_requests=1, window_seconds=30)
+        limiter.check("s")
+        assert limiter.check("s")[1].startswith("You've asked 1 question in the last 30 seconds.")
 
     def test_reset(self):
         """Should reset rate limit for a session."""

@@ -36,3 +36,37 @@ jobs:
 
       - name: Tests with coverage gate
         run: python -m pytest -p no:cacheprovider --cov --cov-report=term --cov-fail-under=70
+
+  docker:
+    # The exact image that gets deployed: build it, run the full suite inside
+    # it with no network and no keys, then boot it and check health + user.
+    name: Suite inside the deploy image
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build image
+        run: docker build -f dockerfile -t insightforge:ci .
+
+      - name: Full suite inside the image (no network, no keys)
+        run: |
+          docker run --rm --network none \
+            -e PYTHONDONTWRITEBYTECODE=1 -e COVERAGE_FILE=/tmp/.coverage \
+            -v "$PWD/tests:/src/tests:ro" insightforge:ci \
+            sh -c "cp -r /app /tmp/w && cp -r /src/tests /tmp/w/ && cd /tmp/w && python -m pytest -p no:cacheprovider --cov --cov-report=term --cov-fail-under=70"
+
+      - name: Boot on a custom PORT and check health and user
+        run: |
+          docker run -d --name insightforge-ci -e PORT=9090 -p 127.0.0.1:9090:9090 insightforge:ci
+          for i in $(seq 1 30); do
+            curl -fsS http://127.0.0.1:9090/_stcore/health && break
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:9090/_stcore/health
+          test "$(docker exec insightforge-ci id -u)" = "10001"
+          docker logs insightforge-ci
+
+      - name: Tear down
+        if: always()
+        run: docker rm -f insightforge-ci || true

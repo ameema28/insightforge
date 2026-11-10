@@ -57,6 +57,20 @@ class PromptInjectionGuardrail:
 
         return True, "Input safe"
 
+    def redact(self, text: str) -> Tuple[str, int]:
+        """Replace instruction-like text (e.g. inside a CSV cell) with a marker.
+
+        Returns (cleaned_text, number_of_replacements).
+        """
+        total = 0
+        for pattern in self.compiled_patterns:
+            text, n = pattern.subn(DATA_INJECTION_MARKER, text)
+            total += n
+        return text, total
+
+
+DATA_INJECTION_MARKER = "[removed: instruction-like text found in the data]"
+
 
 class RateLimiter:
     """
@@ -99,7 +113,11 @@ class RateLimiter:
         ]
 
         if len(self.requests[session_id]) >= self.max_requests:
-            return False, f"Rate limit exceeded: {self.max_requests} requests per {self.window_seconds}s. Please wait."
+            window = ("minute" if self.window_seconds == 60
+                      else f"{self.window_seconds:g} seconds")
+            noun = "question" if self.max_requests == 1 else "questions"
+            return False, (f"You've asked {self.max_requests} {noun} in the last {window}. "
+                           "Please wait a moment and try again.")
 
         self.requests[session_id].append(now)
         return True, "Request allowed"
@@ -153,7 +171,14 @@ class OutputSanitizer:
 
 
 class BudgetExceeded(Exception):
-    """Raised before a question starts when the shared model-call budget is spent."""
+    """Raised before a question starts when the shared model-call budget is spent.
+
+    `kind` is "minute" or "day" (which cap was hit).
+    """
+
+    def __init__(self, message: str, kind: str = "minute"):
+        super().__init__(message)
+        self.kind = kind
 
 
 class GlobalLlmBudget:
@@ -181,12 +206,14 @@ class GlobalLlmBudget:
             self._entries = [e for e in self._entries if now - e[0] < 86400]
             if self._used(now, 86400) + calls > self.per_day:
                 raise BudgetExceeded(
-                    "The demo has reached its daily usage limit. Please try again tomorrow."
+                    "The demo has reached its daily usage limit. Please try again tomorrow.",
+                    kind="day",
                 )
             if self._used(now, 60) + calls > self.per_minute:
                 raise BudgetExceeded(
                     "The demo is busy right now (shared limit of "
-                    f"{self.per_minute} model calls per minute). Please try again in a minute."
+                    f"{self.per_minute} model calls per minute). Please try again in a minute.",
+                    kind="minute",
                 )
             token = [now, float(calls)]
             self._entries.append(token)

@@ -171,7 +171,9 @@ def writer_reply(turn: list[types.Content]) -> str:
     for label, pattern in [
         ("Data quality score", r"Data quality score:\s*([^\n]+)"),
         ("Size", r"(Rows:\s*[\d,]+\s*\|\s*Columns:\s*\d+)"),
-        ("Missing values (total)", r"Missing Values \(Total\):\s*(\d+)"),
+        ("Missing or unreadable values (total)", r"Missing Values \(Total\):\s*([^\n]+)"),
+        ("Top product by revenue", r"Top product by revenue:\s*([^\n]+)"),
+        ("Top region by revenue", r"Top region by revenue:\s*([^\n]+)"),
     ]:
         m = re.search(pattern, context)
         if m:

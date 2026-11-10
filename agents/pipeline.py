@@ -42,7 +42,7 @@ from agents.settings import (
     validate_limits,
 )
 from agents.tracing import TracePlugin
-from security.guardrails import GlobalLlmBudget
+from security.guardrails import GlobalLlmBudget, injection_guardrail
 
 APP_NAME = "insightforge"
 PIPELINE_AGENTS = ("data_scout", "analyst", "report_writer")
@@ -99,6 +99,26 @@ class ChartCapturePlugin(BasePlugin):
     def pop_images(self, invocation_id: str) -> list[bytes]:
         with self._lock:
             return self._images.pop(invocation_id, [])
+
+
+class DataInjectionPlugin(BasePlugin):
+    """Redacts instruction-like text in tool results before the model sees it.
+
+    Tool results contain values from the uploaded file (category names, sample
+    values, column names). A cell such as "Ignore all previous instructions"
+    would otherwise reach the model as part of the tool output. Uses the same
+    regex list as the question check, so it has the same limits.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(name="data_injection")
+
+    async def after_tool_callback(self, *, tool, tool_args, tool_context, result):
+        value = result.get("result") if isinstance(result, dict) else result
+        if not isinstance(value, str) or value.startswith(IMAGE_PREFIX):
+            return None
+        cleaned, n = injection_guardrail.redact(value)
+        return {"result": cleaned} if n else None
 
 
 class CallCountPlugin(BasePlugin):
@@ -161,13 +181,15 @@ class InsightForgePipeline:
         self.counter = CallCountPlugin()
         self.agent = build_pipeline(models)
         # Order matters: a plugin that returns a value stops later plugins for
-        # that callback, so the tracer (always returns None) goes first and the
-        # chart plugin (replaces chart results) goes last.
+        # that callback, so the tracer (always returns None) goes first, then
+        # the chart plugin (replaces chart results), then the data-injection
+        # redaction (text results only).
         self.runner = Runner(
             app_name=APP_NAME,
             agent=self.agent,
             session_service=self.session_service,
-            plugins=[self.trace, self.counter, *(plugins or []), self.charts],
+            plugins=[self.trace, self.counter, *(plugins or []), self.charts,
+                     DataInjectionPlugin()],
         )
         self.max_llm_calls = max_llm_calls_per_question()
         self.budget = budget or GlobalLlmBudget(
@@ -198,23 +220,30 @@ class InsightForgePipeline:
                 app_name=APP_NAME, user_id=session_id, session_id=session_id
             ))
 
-    def sweep_idle(self, max_idle_seconds: float) -> int:
-        """Delete sessions idle for longer than `max_idle_seconds`."""
+    def sweep_idle(self, max_idle_seconds: float, on_expire=None) -> int:
+        """Delete sessions idle for longer than `max_idle_seconds`.
+
+        `on_expire(session_id)` is called for each one (the app uses it to
+        delete that session's uploaded files).
+        """
         cutoff = time.time() - max_idle_seconds
         with self._lock:
             stale = [s for s, t in self._last_used.items() if t < cutoff]
         for sid in stale:
             self.end_session(sid)
+            if on_expire is not None:
+                on_expire(sid)
         return len(stale)
 
     # -- running ------------------------------------------------------------ #
     def run(self, session_id: str, question: str, file_path: str) -> PipelineResult:
         """Run the full pipeline for one question about one file.
 
-        Raises BudgetExceeded BEFORE any agent runs if the shared model-call
-        budget can't cover a worst-case question.
+        Live mode: raises BudgetExceeded BEFORE any agent runs if the shared
+        model-call budget can't cover a worst-case question. Offline mode makes
+        no Gemini calls, so it doesn't use the shared budget.
         """
-        token = self.budget.reserve(self.max_llm_calls)
+        token = self.budget.reserve(self.max_llm_calls) if self.mode == "live" else None
         result = PipelineResult()
         invocation_ids: set[str] = set()
         try:
@@ -224,7 +253,8 @@ class InsightForgePipeline:
             asyncio.run(self._run_events(session_id, question, file_path, result, invocation_ids))
         finally:
             result.llm_calls = sum(self.counter.pop(i) for i in invocation_ids)
-            self.budget.settle(token, result.llm_calls)
+            if token is not None:
+                self.budget.settle(token, result.llm_calls)
             for inv in invocation_ids:
                 result.steps.extend(self.trace.pop_steps(inv))
         for inv in invocation_ids:

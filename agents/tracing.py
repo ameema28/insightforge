@@ -48,6 +48,10 @@ def configure_logging() -> None:
         handler._insightforge = True  # type: ignore[attr-defined]
         logger.addHandler(handler)
     logger.setLevel(logging.INFO)
+    # ADK logs whole model requests/responses (prompts, tool results with data
+    # values) at DEBUG. Keep its loggers at WARNING even if someone turns on
+    # debug logging for the app.
+    logging.getLogger("google_adk").setLevel(logging.WARNING)
 
 
 def _session_hash(ctx: Any) -> Optional[str]:

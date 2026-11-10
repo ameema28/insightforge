@@ -37,12 +37,13 @@ def _validate_file_path(
         return False, "Invalid file path provided."
 
     abs_path = os.path.abspath(file_path)
+    name = os.path.basename(abs_path)  # never echo server folders to the visitor
 
     if not os.path.exists(abs_path):
-        return False, f"File not found: {file_path}"
+        return False, f"File not found: {name}"
 
     if not os.path.isfile(abs_path):
-        return False, f"Path is not a file: {file_path}"
+        return False, f"Path is not a file: {name}"
 
     if not abs_path.lower().endswith(allowed_extensions):
         return False, (
@@ -104,6 +105,8 @@ def _get_product_breakdown(df: pd.DataFrame) -> str:
     grouped = grouped.sort_values(by='Revenue', ascending=False)  # type: ignore
 
     lines: List[str] = ["\nPRODUCT-LEVEL BREAKDOWN", "-" * 30]
+    if len(grouped):
+        lines.append(f"  Top product by revenue: {grouped.iloc[0]['Product']}")
 
     for idx in range(len(grouped)):
         product_name = str(grouped.iloc[idx]['Product'])
@@ -130,6 +133,8 @@ def _get_region_breakdown(df: pd.DataFrame) -> str:
     grouped = grouped.sort_values(by='Revenue', ascending=False)  # type: ignore
 
     lines: List[str] = ["\nREGION-LEVEL BREAKDOWN", "-" * 30]
+    if len(grouped):
+        lines.append(f"  Top region by revenue: {grouped.iloc[0]['Region']}")
 
     for idx in range(len(grouped)):
         region_name = str(grouped.iloc[idx]['Region'])
@@ -193,6 +198,11 @@ def analyze_csv(file_path: str) -> str:
         dtype_map = {str(col): str(dtype) for col, dtype in df.dtypes.items()}
         missing_counts = df.isnull().sum().to_dict()
         total_missing = int(sum(missing_counts.values()))
+        # Values the loader couldn't parse (e.g. "abc" in a number column) are
+        # missing after loading; say how many of the total they are.
+        unreadable = int(sum(df.attrs.get("unreadable", {}).values()))
+        missing_note = (f" ({total_missing - unreadable} empty or NA, {unreadable} unreadable)"
+                        if unreadable else "")
 
         numeric_df = df.select_dtypes(include=["number"])
         if not numeric_df.empty:
@@ -217,7 +227,7 @@ Rows: {row_count}
 Columns: {len(column_names)}
 Column Names: {', '.join(column_names)}
 Data Types: {dtype_map}
-Missing Values (Total): {total_missing}
+Missing Values (Total): {total_missing}{missing_note}
 Missing Breakdown: {missing_counts}
 
 NUMERIC SUMMARY
@@ -264,28 +274,30 @@ def generate_chart(file_path: str, x_column: str, y_column: str, chart_type: str
         if df[x_column].duplicated().any():
             df = df.groupby(x_column, as_index=False)[y_column].sum()
 
-        plt.figure(figsize=(10, 6))
-
-        if chart_type == "bar":
-            df.plot(x=x_column, y=y_column, kind="bar", ax=plt.gca(), legend=False)
-        elif chart_type == "line":
-            df.plot(x=x_column, y=y_column, kind="line", ax=plt.gca(), legend=False, marker='o')
-        elif chart_type == "scatter":
-            df.plot(x=x_column, y=y_column, kind="scatter", ax=plt.gca())
-        else:
+        if chart_type not in ("bar", "line", "scatter"):
             return f"ERROR: Unsupported chart_type '{chart_type}'. Use: bar, line, scatter."
 
-        plt.title(f"{y_column} by {x_column}")
-        plt.xlabel(x_column)
-        plt.ylabel(y_column)
-        plt.xticks(rotation=45, ha='right')
-        plt.tight_layout()
+        fig = plt.figure(figsize=(10, 6))
+        try:
+            if chart_type == "bar":
+                df.plot(x=x_column, y=y_column, kind="bar", ax=plt.gca(), legend=False)
+            elif chart_type == "line":
+                df.plot(x=x_column, y=y_column, kind="line", ax=plt.gca(), legend=False,
+                        marker='o')
+            else:
+                df.plot(x=x_column, y=y_column, kind="scatter", ax=plt.gca())
 
-        buf = io.BytesIO()
-        plt.savefig(buf, format="png", dpi=150, bbox_inches="tight")
-        buf.seek(0)
-        img_base64 = base64.b64encode(buf.read()).decode("utf-8")
-        plt.close('all')
+            plt.title(f"{y_column} by {x_column}")
+            plt.xlabel(x_column)
+            plt.ylabel(y_column)
+            plt.xticks(rotation=45, ha='right')
+            plt.tight_layout()
+
+            buf = io.BytesIO()
+            plt.savefig(buf, format="png", dpi=150, bbox_inches="tight")
+        finally:
+            plt.close(fig)  # never leak a figure, even when plotting fails
+        img_base64 = base64.b64encode(buf.getvalue()).decode("utf-8")
 
         return f"data:image/png;base64,{img_base64}"
 

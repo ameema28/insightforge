@@ -126,7 +126,7 @@ def test_live_runner_refuses_without_key(tmp_path, capsys):
 
 
 def test_live_runner_with_key_uses_live_pipeline(tmp_path, monkeypatch):
-    monkeypatch.setenv("GOOGLE_API_KEY", "dummy-not-used")
+    monkeypatch.setenv("GOOGLE_API_KEY", "fake-key-for-tests-0000000000")
     calls = {}
 
     def fake_run_split(split, pipe, pause_seconds=0.0):
