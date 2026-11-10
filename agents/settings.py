@@ -79,6 +79,48 @@ def data_roots() -> list[Path]:
     return [PROJECT_ROOT, upload_dir()]
 
 
+def max_question_chars() -> int:
+    return get_int("MAX_QUESTION_CHARS", 500)
+
+
+def rate_limit_per_min() -> int:
+    """Questions per browser session per minute (RATE_LIMIT_PER_MIN).
+
+    New browser sessions start fresh, so this alone does not stop a determined
+    visitor; the global caps below are the real protection.
+    """
+    return get_int("RATE_LIMIT_PER_MIN", 3)
+
+
+def global_llm_calls_per_min() -> int:
+    return get_int("GLOBAL_LLM_CALLS_PER_MIN", 10)
+
+
+def global_llm_calls_per_day() -> int:
+    """Model calls per rolling 24 hours for the whole process."""
+    return get_int("GLOBAL_LLM_CALLS_PER_DAY", 200)
+
+
+def max_llm_calls_per_question() -> int:
+    # One pipeline run normally makes ~5 model calls (Scout 2, Analyst 2, Writer 1).
+    return get_int("MAX_LLM_CALLS_PER_QUESTION", 8)
+
+
+def validate_limits() -> None:
+    """Fail fast at startup on limits that could never let a question run."""
+    per_q = max_llm_calls_per_question()
+    per_min = global_llm_calls_per_min()
+    per_day = global_llm_calls_per_day()
+    if per_q > per_min:
+        raise ValueError(
+            f"MAX_LLM_CALLS_PER_QUESTION ({per_q}) must be <= GLOBAL_LLM_CALLS_PER_MIN ({per_min})."
+        )
+    if per_min > per_day:
+        raise ValueError(
+            f"GLOBAL_LLM_CALLS_PER_MIN ({per_min}) must be <= GLOBAL_LLM_CALLS_PER_DAY ({per_day})."
+        )
+
+
 def _truthy(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in ("1", "true", "yes", "on")
 

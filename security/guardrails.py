@@ -7,6 +7,7 @@ and output sanitization.
 """
 
 import re
+import threading
 import time
 from typing import Tuple
 
@@ -64,10 +65,18 @@ class RateLimiter:
     Prevents abuse by limiting requests per time window.
     """
 
-    def __init__(self, max_requests: int = 10, window_seconds: int = 60):
+    def __init__(self, max_requests: int = 10, window_seconds: int = 60, clock=time.time):
         self.max_requests = max_requests
         self.window_seconds = window_seconds
         self.requests = {}  # session_id -> list of timestamps
+        self._clock = clock
+
+    def _prune_idle(self, now: float) -> None:
+        """Forget sessions with no request inside the window (bounds memory)."""
+        idle = [s for s, ts in self.requests.items()
+                if not ts or now - ts[-1] >= self.window_seconds]
+        for s in idle:
+            del self.requests[s]
 
     def check(self, session_id: str) -> Tuple[bool, str]:
         """
@@ -77,7 +86,8 @@ class RateLimiter:
             (allowed, message) - allowed is True if within limit,
             False with message if exceeded.
         """
-        now = time.time()
+        now = self._clock()
+        self._prune_idle(now)
 
         if session_id not in self.requests:
             self.requests[session_id] = []
@@ -142,9 +152,71 @@ class OutputSanitizer:
         return cleaned, was_flagged
 
 
+class BudgetExceeded(Exception):
+    """Raised before a question starts when the shared model-call budget is spent."""
+
+
+class GlobalLlmBudget:
+    """Process-wide cap on model calls, per minute and per rolling 24 hours.
+
+    A question reserves its worst case (max calls per question) BEFORE it
+    starts, so a question is either refused up front or has room to finish.
+    After the run the reservation is reduced to the calls actually made.
+    """
+
+    def __init__(self, per_minute: int, per_day: int, clock=time.time):
+        self.per_minute = per_minute
+        self.per_day = per_day
+        self._clock = clock
+        self._entries: list[list[float]] = []  # [timestamp, calls]
+        self._lock = threading.Lock()
+
+    def _used(self, now: float, window: float) -> int:
+        return int(sum(n for ts, n in self._entries if now - ts < window))
+
+    def reserve(self, calls: int) -> list:
+        """Reserve `calls`; returns a token for settle(). Raises BudgetExceeded."""
+        with self._lock:
+            now = self._clock()
+            self._entries = [e for e in self._entries if now - e[0] < 86400]
+            if self._used(now, 86400) + calls > self.per_day:
+                raise BudgetExceeded(
+                    "The demo has reached its daily usage limit. Please try again tomorrow."
+                )
+            if self._used(now, 60) + calls > self.per_minute:
+                raise BudgetExceeded(
+                    "The demo is busy right now (shared limit of "
+                    f"{self.per_minute} model calls per minute). Please try again in a minute."
+                )
+            token = [now, float(calls)]
+            self._entries.append(token)
+            return token
+
+    def settle(self, token: list, used: int) -> None:
+        with self._lock:
+            token[1] = float(max(0, used))
+
+    def used_last_minute(self) -> int:
+        with self._lock:
+            return self._used(self._clock(), 60)
+
+
+def check_question_length(text: str, max_chars: int) -> Tuple[bool, str]:
+    if text is not None and len(text) > max_chars:
+        return False, (f"Your question is {len(text):,} characters long; "
+                       f"please keep it under {max_chars:,} characters.")
+    return True, ""
+
+
+def _default_rate_limit() -> int:
+    from agents.settings import rate_limit_per_min
+
+    return rate_limit_per_min()
+
+
 # Global instances for use across the application
 injection_guardrail = PromptInjectionGuardrail()
-rate_limiter = RateLimiter(max_requests=10, window_seconds=60)
+rate_limiter = RateLimiter(max_requests=_default_rate_limit(), window_seconds=60)
 output_sanitizer = OutputSanitizer()
 
 

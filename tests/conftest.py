@@ -50,6 +50,10 @@ def _test_data_roots(monkeypatch, tmp_path_factory):
         os.pathsep.join([str(PROJECT_ROOT), tempfile.gettempdir()]),
     )
     monkeypatch.setenv("UPLOAD_DIR", str(tmp_path_factory.mktemp("uploads")))
+    # Generous shared limits so unrelated tests never trip them; the limit
+    # tests set their own values.
+    monkeypatch.setenv("GLOBAL_LLM_CALLS_PER_MIN", "10000")
+    monkeypatch.setenv("GLOBAL_LLM_CALLS_PER_DAY", "100000")
 
 
 @pytest.fixture(autouse=True)

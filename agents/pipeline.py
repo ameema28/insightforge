@@ -35,6 +35,13 @@ from google.genai import types
 from agents.analyst import build_analyst
 from agents.data_scout import build_data_scout
 from agents.report_writer import build_report_writer
+from agents.settings import (
+    global_llm_calls_per_day,
+    global_llm_calls_per_min,
+    max_llm_calls_per_question,
+    validate_limits,
+)
+from security.guardrails import GlobalLlmBudget
 
 APP_NAME = "insightforge"
 PIPELINE_AGENTS = ("data_scout", "analyst", "report_writer")
@@ -92,6 +99,25 @@ class ChartCapturePlugin(BasePlugin):
             return self._images.pop(invocation_id, [])
 
 
+class CallCountPlugin(BasePlugin):
+    """Counts model calls per invocation (for the global budget)."""
+
+    def __init__(self) -> None:
+        super().__init__(name="call_count")
+        self._counts: dict[str, int] = {}
+        self._lock = threading.Lock()
+
+    async def before_model_callback(self, *, callback_context, llm_request):
+        with self._lock:
+            inv = callback_context.invocation_id
+            self._counts[inv] = self._counts.get(inv, 0) + 1
+        return None
+
+    def pop(self, invocation_id: str) -> int:
+        with self._lock:
+            return self._counts.pop(invocation_id, 0)
+
+
 @dataclass
 class PipelineResult:
     """What one question produced."""
@@ -100,6 +126,7 @@ class PipelineResult:
     images: list[bytes] = field(default_factory=list)
     tool_calls: list[tuple[str, str]] = field(default_factory=list)  # (agent, tool)
     agents_run: list[str] = field(default_factory=list)
+    llm_calls: int = 0
 
     @property
     def text(self) -> str:
@@ -117,18 +144,23 @@ class InsightForgePipeline:
         self,
         models: Optional[dict[str, Any]] = None,
         plugins: Optional[list[BasePlugin]] = None,
-        max_llm_calls: int = 12,
+        budget: Optional[GlobalLlmBudget] = None,
     ) -> None:
+        validate_limits()
         self.session_service = InMemorySessionService()
         self.charts = ChartCapturePlugin()
+        self.counter = CallCountPlugin()
         self.agent = build_pipeline(models)
         self.runner = Runner(
             app_name=APP_NAME,
             agent=self.agent,
             session_service=self.session_service,
-            plugins=[self.charts, *(plugins or [])],
+            plugins=[self.counter, self.charts, *(plugins or [])],
         )
-        self.max_llm_calls = max_llm_calls
+        self.max_llm_calls = max_llm_calls_per_question()
+        self.budget = budget or GlobalLlmBudget(
+            global_llm_calls_per_min(), global_llm_calls_per_day()
+        )
         self._last_used: dict[str, float] = {}
         self._lock = threading.Lock()
 
@@ -165,13 +197,28 @@ class InsightForgePipeline:
 
     # -- running ------------------------------------------------------------ #
     def run(self, session_id: str, question: str, file_path: str) -> PipelineResult:
-        """Run the full pipeline for one question about one file."""
+        """Run the full pipeline for one question about one file.
+
+        Raises BudgetExceeded BEFORE any agent runs if the shared model-call
+        budget can't cover a worst-case question.
+        """
+        token = self.budget.reserve(self.max_llm_calls)
+        result = PipelineResult()
+        invocation_ids: set[str] = set()
+        try:
+            self._run_events(session_id, question, file_path, result, invocation_ids)
+        finally:
+            result.llm_calls = sum(self.counter.pop(i) for i in invocation_ids)
+            self.budget.settle(token, result.llm_calls)
+        for inv in invocation_ids:
+            result.images.extend(self.charts.pop_images(inv))
+        return result
+
+    def _run_events(self, session_id, question, file_path, result, invocation_ids) -> None:
         self.ensure_session(session_id)
         message = types.Content(
             role="user", parts=[types.Part(text=f"{question} (File: {file_path})")]
         )
-        result = PipelineResult()
-        invocation_ids: set[str] = set()
         for event in self.runner.run(
             user_id=session_id,
             session_id=session_id,
@@ -193,6 +240,3 @@ class InsightForgePipeline:
             joined = "".join(texts).strip()
             if joined and author in PIPELINE_AGENTS:
                 result.sections.append((author, joined))
-        for inv in invocation_ids:
-            result.images.extend(self.charts.pop_images(inv))
-        return result

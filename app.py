@@ -24,13 +24,19 @@ from agents.settings import (
     allowed_extensions,
     get_gemini_model,
     get_mode,
+    max_question_chars,
     max_rows,
     max_upload_mb,
     session_ttl_seconds,
     upload_ttl_seconds,
 )
 from agents.uploads import UploadError, remove_session_files, save_upload, sweep_old_uploads
-from security.guardrails import sanitize_output, validate_input
+from security.guardrails import (
+    BudgetExceeded,
+    check_question_length,
+    sanitize_output,
+    validate_input,
+)
 
 SAMPLE_FILES = {
     "Sales sample": "sample_sales.csv",
@@ -258,6 +264,11 @@ def process_prompt(prompt: str) -> None:
     with st.chat_message("user"):
         st.markdown(prompt)
 
+    ok, length_msg = check_question_length(prompt, max_question_chars())
+    if not ok:
+        add_assistant(f"✋ {length_msg}")
+        return
+
     is_valid, validation_msg = validate_input(prompt, st.session_state.session_id)
     if not is_valid:
         add_assistant(f"🛡️ {validation_msg}")
@@ -274,6 +285,9 @@ def process_prompt(prompt: str) -> None:
             result = pipeline.run(
                 st.session_state.session_id, prompt, st.session_state.file_path
             )
+        except BudgetExceeded as e:
+            add_assistant(f"⏳ {e}")
+            return
         except Exception as e:
             add_assistant(f"Error: the pipeline failed ({type(e).__name__}).")
             return
