@@ -13,10 +13,7 @@ sys.path.insert(0, str(project_root))
 from google.adk import Agent
 from agents.settings import get_gemini_model
 
-root_agent = Agent(
-    name="report_writer",
-    model=get_gemini_model(),
-    instruction="""
+INSTRUCTION = """
 You are the Report Writer, a specialist in business communication.
 
 YOUR JOB:
@@ -30,6 +27,17 @@ RULES:
 - Keep summaries to 3-5 bullet points maximum.
 - Always include at least one actionable recommendation.
 - Do not make up data. Only summarize what was provided.
-""",
-    tools=[],
-)
+"""
+
+
+def build_report_writer(model=None) -> Agent:
+    """Return a new Report Writer agent (a fresh instance with no parent)."""
+    return Agent(
+        name="report_writer",
+        model=model or get_gemini_model(),
+        instruction=INSTRUCTION,
+        tools=[],
+    )
+
+
+root_agent = build_report_writer()

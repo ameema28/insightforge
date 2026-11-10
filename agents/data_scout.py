@@ -15,10 +15,7 @@ from google.adk import Agent
 from agents.settings import get_gemini_model
 from agents.tools import analyze_csv, data_quality_report
 
-root_agent = Agent(
-    name="data_scout",
-    model=get_gemini_model(),
-    instruction="""
+INSTRUCTION = """
 You are the Data Scout, a specialist in data ingestion and validation.
 
 YOUR JOB:
@@ -37,6 +34,17 @@ RULES:
 - Be concise. Return a structured summary, not raw tool output.
 - Always surface the data-quality score prominently so downstream agents and the
   user know how much to trust the analysis.
-""",
-    tools=[data_quality_report, analyze_csv],
-)
+"""
+
+
+def build_data_scout(model=None) -> Agent:
+    """Return a new Data Scout agent (a fresh instance with no parent)."""
+    return Agent(
+        name="data_scout",
+        model=model or get_gemini_model(),
+        instruction=INSTRUCTION,
+        tools=[data_quality_report, analyze_csv],
+    )
+
+
+root_agent = build_data_scout()

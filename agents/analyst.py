@@ -15,10 +15,7 @@ from google.adk import Agent
 from agents.settings import get_gemini_model
 from agents.tools import analyze_csv, generate_chart
 
-root_agent = Agent(
-    name="analyst",
-    model=get_gemini_model(),
-    instruction="""
+INSTRUCTION = """
 You are the Analyst, a specialist in data analysis and visualization.
 
 YOUR JOB:
@@ -31,6 +28,17 @@ CRITICAL RULES:
 - Always choose the most appropriate chart type (bar for categories, line for trends, scatter for correlations).
 - If data quality issues exist, note them but work with what is available.
 - Be concise but thorough. One chart per request.
-""",
-    tools=[analyze_csv, generate_chart],
-)
+"""
+
+
+def build_analyst(model=None) -> Agent:
+    """Return a new Analyst agent (a fresh instance with no parent)."""
+    return Agent(
+        name="analyst",
+        model=model or get_gemini_model(),
+        instruction=INSTRUCTION,
+        tools=[analyze_csv, generate_chart],
+    )
+
+
+root_agent = build_analyst()
