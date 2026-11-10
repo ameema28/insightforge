@@ -7,6 +7,7 @@ Shared test fixtures.
   function calls), so agent pipelines run end-to-end without any network.
 """
 
+import os
 import socket
 import sys
 from pathlib import Path
@@ -35,6 +36,20 @@ KEY_VARS = (
 def _no_keys(monkeypatch):
     for var in KEY_VARS:
         monkeypatch.delenv(var, raising=False)
+
+
+@pytest.fixture(autouse=True)
+def _test_data_roots(monkeypatch, tmp_path_factory):
+    """Tests write data files under the temp dir; allow it (plus the repo) as
+    data roots, and keep uploads in a per-test-run temp folder. Tests of the
+    allowlist itself set INSIGHTFORGE_DATA_ROOTS explicitly."""
+    import tempfile
+
+    monkeypatch.setenv(
+        "INSIGHTFORGE_DATA_ROOTS",
+        os.pathsep.join([str(PROJECT_ROOT), tempfile.gettempdir()]),
+    )
+    monkeypatch.setenv("UPLOAD_DIR", str(tmp_path_factory.mktemp("uploads")))
 
 
 @pytest.fixture(autouse=True)

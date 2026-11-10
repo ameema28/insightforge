@@ -20,7 +20,16 @@ load_dotenv()
 import streamlit as st
 from agents.offline_llm import OFFLINE_LABEL
 from agents.pipeline import make_pipeline
-from agents.settings import get_gemini_model, get_mode, session_ttl_seconds
+from agents.settings import (
+    allowed_extensions,
+    get_gemini_model,
+    get_mode,
+    max_rows,
+    max_upload_mb,
+    session_ttl_seconds,
+    upload_ttl_seconds,
+)
+from agents.uploads import UploadError, remove_session_files, save_upload, sweep_old_uploads
 from security.guardrails import sanitize_output, validate_input
 
 SAMPLE_FILES = {
@@ -85,6 +94,8 @@ def initialize_session() -> None:
         "file_label": None,
         "queued_prompt": None,
         "last_trace": None,
+        "upload_id": None,
+        "upload_error": None,
     }
     for key, value in defaults.items():
         if key not in st.session_state:
@@ -103,12 +114,24 @@ def render_sidebar() -> None:
         st.markdown("---")
 
         st.subheader("📁 Data")
-        uploaded = st.file_uploader("Upload CSV or Excel file", type=["csv", "xlsx"])
-        if uploaded is not None:
-            file_path = os.path.join(project_root, uploaded.name)
-            with open(file_path, "wb") as f:
-                f.write(uploaded.getvalue())
-            use_file(file_path, uploaded.name)
+        exts = allowed_extensions()
+        uploaded = st.file_uploader(
+            f"Upload a file ({', '.join('.' + e for e in exts)}; "
+            f"max {max_upload_mb()} MB, {max_rows():,} rows)",
+            type=exts,
+        )
+        if uploaded is not None and uploaded.file_id != st.session_state.upload_id:
+            st.session_state.upload_id = uploaded.file_id
+            sweep_old_uploads(upload_ttl_seconds())
+            try:
+                path = save_upload(st.session_state.session_id, uploaded.name, uploaded.getvalue())
+            except UploadError as e:
+                st.session_state.upload_error = str(e)
+            else:
+                st.session_state.upload_error = None
+                use_file(path, uploaded.name)
+        if st.session_state.upload_error:
+            st.error(st.session_state.upload_error)
 
         st.caption("No file? Use bundled sample data:")
         for label, name in SAMPLE_FILES.items():
@@ -144,6 +167,8 @@ def render_sidebar() -> None:
             st.session_state.queued_prompt = None
             st.session_state.last_trace = None
             get_pipeline().end_session(st.session_state.session_id)
+            remove_session_files(st.session_state.session_id)
+            st.session_state.upload_error = None
             st.session_state.session_id = uuid.uuid4().hex
             st.rerun()
 

@@ -10,7 +10,28 @@ import pandas as pd
 from typing import List, Tuple
 
 
-def _validate_file_path(file_path: str) -> Tuple[bool, str]:
+TABLE_EXTENSIONS = (".csv", ".xlsx")
+PROFILE_EXTENSIONS = (".csv", ".tsv", ".txt", ".xlsx")
+
+
+def _inside_allowed_roots(path: str) -> bool:
+    """True if `path` (symlinks resolved) is inside one of the data roots."""
+    from agents.settings import data_roots
+
+    real = os.path.realpath(path)
+    for root in data_roots():
+        root_real = os.path.realpath(str(root))
+        try:
+            if os.path.commonpath([real, root_real]) == root_real:
+                return True
+        except ValueError:  # different drives on Windows
+            continue
+    return False
+
+
+def _validate_file_path(
+    file_path: str, allowed_extensions: Tuple[str, ...] = TABLE_EXTENSIONS
+) -> Tuple[bool, str]:
     """Security guardrail: Validate file path before processing."""
     if not file_path or not isinstance(file_path, str):
         return False, "Invalid file path provided."
@@ -23,12 +44,14 @@ def _validate_file_path(file_path: str) -> Tuple[bool, str]:
     if not os.path.isfile(abs_path):
         return False, f"Path is not a file: {file_path}"
 
-    allowed_extensions = (".csv", ".xlsx", ".xls")
     if not abs_path.lower().endswith(allowed_extensions):
         return False, (
             f"Invalid file type: {os.path.splitext(abs_path)[1]}. "
             f"Allowed: {', '.join(allowed_extensions)}"
         )
+
+    if not _inside_allowed_roots(abs_path):
+        return False, "Access denied: the file is outside the allowed data folders."
 
     return True, ""
 
@@ -134,16 +157,14 @@ def data_quality_report(file_path: str) -> str:
     infers column types, and scores completeness/uniqueness/validity/consistency.
 
     Args:
-        file_path: Path to a .csv, .tsv, .txt, .xlsx, or .xls file.
+        file_path: Path to a .csv, .tsv, .txt or .xlsx file inside the data folders.
 
     Returns:
         A natural-language data-quality report, or SECURITY_ERROR / PROCESSING_ERROR.
     """
-    is_valid, error_msg = _validate_file_path(file_path)
+    is_valid, error_msg = _validate_file_path(file_path, PROFILE_EXTENSIONS)
     if not is_valid:
-        # data_quality_report also accepts .tsv/.txt, so re-check those extensions.
-        if not (file_path.lower().endswith((".tsv", ".txt"))):
-            return f"SECURITY_ERROR: {error_msg}"
+        return f"SECURITY_ERROR: {error_msg}"
     try:
         from agents.data_loader import load_dataframe, profile_to_text
 
