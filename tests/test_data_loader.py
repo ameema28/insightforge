@@ -7,7 +7,6 @@ natural-language report. These run without ADK/network, so they're fast.
 """
 
 import os
-import tempfile
 
 import pandas as pd
 import pytest

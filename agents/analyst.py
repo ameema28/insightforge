@@ -5,7 +5,6 @@ Responsible for statistical analysis and visualization.
 Receives clean data from Data Scout and generates insights.
 """
 
-import os
 import sys
 from pathlib import Path
 

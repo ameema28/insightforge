@@ -1,0 +1,12 @@
+# Coverage measures ALL product code in the repo (every .py outside tests/),
+# including files no test imports. The test files themselves are left out
+# because counting them would inflate the number.
+[run]
+source = .
+omit =
+    tests/*
+data_file = /tmp/.coverage
+
+[report]
+show_missing = True
+skip_empty = True

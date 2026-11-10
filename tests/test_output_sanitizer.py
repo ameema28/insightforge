@@ -11,7 +11,7 @@ from pathlib import Path
 project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
-from security.guardrails import OutputSanitizer, sanitize_output
+from security.guardrails import sanitize_output
 
 
 class TestOutputSanitizer:

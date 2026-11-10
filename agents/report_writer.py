@@ -4,7 +4,6 @@ Report Writer Agent
 Responsible for converting raw analysis into executive-ready summaries.
 """
 
-import os
 import sys
 from pathlib import Path
 

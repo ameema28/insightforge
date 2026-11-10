@@ -5,7 +5,6 @@ Run with:
     adk web
 Then select 'agents' from the app list.
 """
-import os
 import sys
 from pathlib import Path
 

@@ -5,7 +5,6 @@ The central router. Receives user requests, validates security,
 and delegates to specialist sub-agents.
 """
 
-import os
 import sys
 from pathlib import Path
 
@@ -18,7 +17,6 @@ load_dotenv()
 from google.adk import Agent
 from agents.settings import get_gemini_model
 from agents.tools import analyze_csv, generate_chart
-from security.guardrails import injection_guardrail, rate_limiter, validate_input
 
 # Import sub-agents
 from agents.data_scout import root_agent as data_scout_agent

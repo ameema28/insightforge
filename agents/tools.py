@@ -7,7 +7,7 @@ Compatible with Pylance strict type checking.
 import os
 import re
 import pandas as pd
-from typing import Dict, Any, List, Tuple
+from typing import List, Tuple
 
 
 def _validate_file_path(file_path: str) -> Tuple[bool, str]:

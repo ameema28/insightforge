@@ -1,0 +1,8 @@
+target-version = "py311"
+extend-exclude = [".venv"]
+
+[lint]
+# Ruff defaults (E4, E7, E9, F). E402 is ignored because several entry
+# modules must set sys.path / load .env before importing project packages
+# (ADK's `adk web` loader imports them directly).
+ignore = ["E402"]

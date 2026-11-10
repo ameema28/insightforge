@@ -8,7 +8,6 @@ Or:
 """
 import os
 import tempfile
-import pytest
 
 from agents.tools import analyze_csv, generate_chart, _validate_file_path, _redact_pii
 from agents.agent import root_agent
