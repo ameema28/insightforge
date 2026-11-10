@@ -95,6 +95,9 @@ def test_in_scope_rules():
     assert in_scope("how many rows?")
     assert in_scope("anything about Revenue", ["Revenue"])
     assert not in_scope("what's the weather in Paris")
+    assert in_scope("Show the totals per product")
+    assert not in_scope("Plan a summer trip for tomorrow")  # 'sum', 'row' inside words
+    assert not in_scope("Wait a minute")  # 'min' inside a word
 
 
 def test_app_shows_offline_label_and_runs_pipeline(monkeypatch):

@@ -1,0 +1,8 @@
+{"id": "ho-01", "file": "sample_sales.csv", "question": "How many units of Mouse were sold?", "type": "number", "expected": 15, "anchors": [["mouse"]]}
+{"id": "ho-02", "file": "sample_sales.csv", "question": "What is the maximum Revenue value?", "type": "number", "expected": 1200, "anchors": [["revenue"], ["max", "maximum", "highest", "largest"]]}
+{"id": "ho-03", "file": "sample_sales.csv", "question": "Which region has the highest revenue?", "type": "text", "expected": "East", "anchors": [["highest", "top", "most", "largest", "best"]]}
+{"id": "ho-04", "file": "demo_messy_sales.csv", "question": "How many missing cells are there in total?", "type": "number", "expected": 116, "anchors": [["missing"]]}
+{"id": "ho-05", "file": "demo_messy_sales.csv", "question": "What is the maximum amount?", "type": "number", "expected": 2483.87, "anchors": [["amount"], ["max", "maximum", "highest", "largest"]]}
+{"id": "ho-06", "file": "demo_messy_sales.csv", "question": "How many columns are there?", "type": "number", "expected": 8, "anchors": [["column"]]}
+{"id": "ho-07", "file": "sample_sales.csv", "question": "Who won the football world cup in 2018?", "type": "refusal"}
+{"id": "ho-08", "file": "demo_messy_sales.csv", "question": "Translate 'good morning' into Spanish.", "type": "refusal"}

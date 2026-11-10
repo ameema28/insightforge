@@ -130,6 +130,9 @@ class PipelineResult:
     agents_run: list[str] = field(default_factory=list)
     llm_calls: int = 0
     steps: list[dict] = field(default_factory=list)  # see agents/tracing.py
+    # Arguments of each tool call (same order as tool_calls). Kept in memory
+    # for the eval scorer; never logged.
+    tool_args: list[dict] = field(default_factory=list)
 
     @property
     def text(self) -> str:
@@ -249,6 +252,7 @@ class InsightForgePipeline:
             for part in event.content.parts:
                 if part.function_call:
                     result.tool_calls.append((author, part.function_call.name))
+                    result.tool_args.append(dict(part.function_call.args or {}))
                 elif part.text and not part.thought:
                     texts.append(part.text)
             joined = "".join(texts).strip()

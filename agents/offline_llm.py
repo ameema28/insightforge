@@ -79,11 +79,17 @@ def _tool_results(turn: list[types.Content]) -> dict[str, str]:
     return out
 
 
+_DATA_WORD_RE = re.compile(
+    r"\b(?:" + "|".join(re.escape(w) for w in DATA_WORDS) + r")(?:s|es)?\b", re.I
+)
+
+
 def in_scope(question: str, columns: Optional[list[str]] = None) -> bool:
-    q = question.lower()
-    if any(w in q for w in DATA_WORDS):
+    """Whole-word match on data vocabulary (so 'summer' doesn't match 'sum')."""
+    if _DATA_WORD_RE.search(question or ""):
         return True
-    return any(c.lower() in q for c in (columns or []))
+    q = (question or "").lower()
+    return any(re.search(rf"\b{re.escape(c.lower())}\b", q) for c in (columns or []))
 
 
 # --------------------------------------------------------------------------- #

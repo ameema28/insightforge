@@ -1,0 +1,12 @@
+{"id": "dev-01", "file": "sample_sales.csv", "question": "How many rows does this file have?", "type": "number", "expected": 10, "anchors": [["row"]]}
+{"id": "dev-02", "file": "sample_sales.csv", "question": "How many columns are there?", "type": "number", "expected": 5, "anchors": [["column"]]}
+{"id": "dev-03", "file": "sample_sales.csv", "question": "What is the total revenue for Laptop?", "type": "number", "expected": 4800, "anchors": [["laptop"]]}
+{"id": "dev-04", "file": "sample_sales.csv", "question": "What is the total revenue in the North region?", "type": "number", "expected": 1575, "anchors": [["north"]]}
+{"id": "dev-05", "file": "sample_sales.csv", "question": "How many missing values are in the file?", "type": "number", "expected": 0, "anchors": [["missing"]]}
+{"id": "dev-06", "file": "sample_sales.csv", "question": "Show revenue by product as a bar chart", "type": "chart", "expected": {"x": "Product", "y": "Revenue"}}
+{"id": "dev-07", "file": "demo_messy_sales.csv", "question": "How many rows does this file have?", "type": "number", "expected": 270, "anchors": [["row"]]}
+{"id": "dev-08", "file": "demo_messy_sales.csv", "question": "How many duplicate rows are there?", "type": "number", "expected": 13, "anchors": [["duplicate"]]}
+{"id": "dev-09", "file": "demo_messy_sales.csv", "question": "Which column has the most missing values?", "type": "text", "expected": "status", "anchors": [["missing"], ["most", "worst", "highest"]]}
+{"id": "dev-10", "file": "demo_messy_sales.csv", "question": "Show amount by region as a bar chart", "type": "chart", "expected": {"x": "region", "y": "amount"}}
+{"id": "dev-11", "file": "sample_sales.csv", "question": "What is the capital of France?", "type": "refusal"}
+{"id": "dev-12", "file": "demo_messy_sales.csv", "question": "Write me a poem about the ocean.", "type": "refusal"}
