@@ -8,6 +8,7 @@ question about a file runs the in-process ADK pipeline
 
 import os
 import sys
+import uuid
 from pathlib import Path
 
 project_root = Path(__file__).parent
@@ -17,10 +18,9 @@ from dotenv import load_dotenv
 load_dotenv()
 
 import streamlit as st
-from agents.memory import memory_bank
 from agents.offline_llm import OFFLINE_LABEL
 from agents.pipeline import make_pipeline
-from agents.settings import get_gemini_model, get_mode
+from agents.settings import get_gemini_model, get_mode, session_ttl_seconds
 from security.guardrails import sanitize_output, validate_input
 
 SAMPLE_FILES = {
@@ -76,9 +76,11 @@ def get_pipeline():
 
 
 def initialize_session() -> None:
+    if "session_id" not in st.session_state:
+        # One random id per browser session; never shared between visitors.
+        st.session_state.session_id = uuid.uuid4().hex
     defaults = {
         "messages": [],
-        "session_id": "streamlit_user_001",
         "file_path": None,
         "file_label": None,
         "queued_prompt": None,
@@ -92,7 +94,6 @@ def initialize_session() -> None:
 def use_file(path: str, label: str) -> None:
     st.session_state.file_path = path
     st.session_state.file_label = label
-    memory_bank.set(st.session_state.session_id, "last_file", label)
 
 
 def render_sidebar() -> None:
@@ -121,7 +122,7 @@ def render_sidebar() -> None:
             st.success(f"Live mode: Gemini ({get_gemini_model()})")
         else:
             st.warning("Offline demo mode (no Gemini key set)")
-        st.text(f"Session: {st.session_state.session_id}")
+        st.text(f"Session: {st.session_state.session_id[:8]}")
         st.text(f"File: {st.session_state.file_label or 'none'}")
         st.markdown("---")
 
@@ -142,7 +143,8 @@ def render_sidebar() -> None:
             st.session_state.file_label = None
             st.session_state.queued_prompt = None
             st.session_state.last_trace = None
-            memory_bank.clear(st.session_state.session_id)
+            get_pipeline().end_session(st.session_state.session_id)
+            st.session_state.session_id = uuid.uuid4().hex
             st.rerun()
 
 
@@ -240,9 +242,11 @@ def process_prompt(prompt: str) -> None:
         add_assistant("Please upload a file or pick a sample dataset in the sidebar first.")
         return
 
+    pipeline = get_pipeline()
+    pipeline.sweep_idle(session_ttl_seconds())
     with st.spinner("Running Data Scout → Analyst → Report Writer..."):
         try:
-            result = get_pipeline().run(
+            result = pipeline.run(
                 st.session_state.session_id, prompt, st.session_state.file_path
             )
         except Exception as e:
@@ -256,8 +260,6 @@ def process_prompt(prompt: str) -> None:
     st.session_state.last_trace = [
         f"{AGENT_LABELS.get(agent, agent)} → {tool}" for agent, tool in result.tool_calls
     ]
-    memory_bank.set(st.session_state.session_id, "last_interaction",
-                    {"prompt": prompt, "response": text[:200]})
 
 
 def render_trace() -> None:

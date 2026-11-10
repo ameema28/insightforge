@@ -17,6 +17,21 @@ def get_gemini_model() -> str:
     return value or DEFAULT_GEMINI_MODEL
 
 
+def get_int(name: str, default: int, minimum: int = 1) -> int:
+    """Integer setting; invalid or too-small values fall back to `default`."""
+    raw = os.getenv(name, "").strip()
+    try:
+        value = int(raw)
+    except ValueError:
+        return default
+    return value if value >= minimum else default
+
+
+def session_ttl_seconds() -> int:
+    """Idle time after which a visitor's ADK session is deleted (SESSION_TTL_MIN)."""
+    return 60 * get_int("SESSION_TTL_MIN", 60)
+
+
 def _truthy(name: str) -> bool:
     return os.getenv(name, "").strip().lower() in ("1", "true", "yes", "on")
 
