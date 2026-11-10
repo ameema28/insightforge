@@ -252,6 +252,13 @@ def format_sections(sections: list[tuple[str, str]]) -> str:
     return "\n\n".join(f"**{AGENT_LABELS.get(a, a)}**\n\n{t}" for a, t in sections)
 
 
+def format_step(step: dict) -> str:
+    who = AGENT_LABELS.get(step["agent"], step["agent"])
+    what = f"tool {step['tool']}" if step["event"] == "tool" else step["event"]
+    status = step["status"] + (f" ({step['error_type']})" if step["error_type"] else "")
+    return f"{who} · {what} · {step['duration_ms']} ms · {status}"
+
+
 def add_assistant(content: str, images=None) -> None:
     msg = {"role": "assistant", "content": content, "images": images or []}
     st.session_state.messages.append(msg)
@@ -296,9 +303,7 @@ def process_prompt(prompt: str) -> None:
     if was_flagged:
         st.warning("Output contained potentially unsafe content and was sanitized.")
     add_assistant(text, result.images)
-    st.session_state.last_trace = [
-        f"{AGENT_LABELS.get(agent, agent)} → {tool}" for agent, tool in result.tool_calls
-    ]
+    st.session_state.last_trace = [format_step(s) for s in result.steps]
 
 
 def render_trace() -> None:

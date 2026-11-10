@@ -41,6 +41,7 @@ from agents.settings import (
     max_llm_calls_per_question,
     validate_limits,
 )
+from agents.tracing import TracePlugin
 from security.guardrails import GlobalLlmBudget
 
 APP_NAME = "insightforge"
@@ -70,11 +71,12 @@ def make_pipeline(mode: Optional[str] = None, **kwargs: Any) -> "InsightForgePip
     """Pipeline for the current mode: Gemini ('live') or stand-ins ('offline')."""
     from agents.settings import get_mode
 
-    if (mode or get_mode()) == "offline":
+    mode = mode or get_mode()
+    if mode == "offline":
         from agents.offline_llm import offline_models
 
         kwargs["models"] = offline_models()
-    return InsightForgePipeline(**kwargs)
+    return InsightForgePipeline(mode=mode, **kwargs)
 
 
 class ChartCapturePlugin(BasePlugin):
@@ -127,6 +129,7 @@ class PipelineResult:
     tool_calls: list[tuple[str, str]] = field(default_factory=list)  # (agent, tool)
     agents_run: list[str] = field(default_factory=list)
     llm_calls: int = 0
+    steps: list[dict] = field(default_factory=list)  # see agents/tracing.py
 
     @property
     def text(self) -> str:
@@ -145,17 +148,23 @@ class InsightForgePipeline:
         models: Optional[dict[str, Any]] = None,
         plugins: Optional[list[BasePlugin]] = None,
         budget: Optional[GlobalLlmBudget] = None,
+        mode: str = "live",
     ) -> None:
         validate_limits()
+        self.mode = mode
         self.session_service = InMemorySessionService()
+        self.trace = TracePlugin(mode)
         self.charts = ChartCapturePlugin()
         self.counter = CallCountPlugin()
         self.agent = build_pipeline(models)
+        # Order matters: a plugin that returns a value stops later plugins for
+        # that callback, so the tracer (always returns None) goes first and the
+        # chart plugin (replaces chart results) goes last.
         self.runner = Runner(
             app_name=APP_NAME,
             agent=self.agent,
             session_service=self.session_service,
-            plugins=[self.counter, self.charts, *(plugins or [])],
+            plugins=[self.trace, self.counter, *(plugins or []), self.charts],
         )
         self.max_llm_calls = max_llm_calls_per_question()
         self.budget = budget or GlobalLlmBudget(
@@ -206,20 +215,25 @@ class InsightForgePipeline:
         result = PipelineResult()
         invocation_ids: set[str] = set()
         try:
-            self._run_events(session_id, question, file_path, result, invocation_ids)
+            # run_async (not the sync Runner.run, which runs in a background
+            # thread and swallows exceptions) so model/tool failures reach the
+            # caller instead of silently producing a partial answer.
+            asyncio.run(self._run_events(session_id, question, file_path, result, invocation_ids))
         finally:
             result.llm_calls = sum(self.counter.pop(i) for i in invocation_ids)
             self.budget.settle(token, result.llm_calls)
+            for inv in invocation_ids:
+                result.steps.extend(self.trace.pop_steps(inv))
         for inv in invocation_ids:
             result.images.extend(self.charts.pop_images(inv))
         return result
 
-    def _run_events(self, session_id, question, file_path, result, invocation_ids) -> None:
+    async def _run_events(self, session_id, question, file_path, result, invocation_ids) -> None:
         self.ensure_session(session_id)
         message = types.Content(
             role="user", parts=[types.Part(text=f"{question} (File: {file_path})")]
         )
-        for event in self.runner.run(
+        async for event in self.runner.run_async(
             user_id=session_id,
             session_id=session_id,
             new_message=message,

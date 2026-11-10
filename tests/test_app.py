@@ -74,8 +74,9 @@ def test_sample_button_then_question_runs_all_three_agents(app):
         assert label in md and said in md
     assert len(app.get("imgs")) == 1
     trace = "\n".join(c.value for c in app.code)
-    assert "Data Scout → data_quality_report" in trace
-    assert "Analyst → generate_chart" in trace
+    assert "Data Scout · tool data_quality_report ·" in trace
+    assert "Analyst · tool generate_chart ·" in trace
+    assert "Report Writer · model ·" in trace
 
 
 def test_injection_is_blocked_before_pipeline(app):
