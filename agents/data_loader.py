@@ -208,8 +208,10 @@ def profile_dataframe(df: pd.DataFrame) -> Dict[str, Any]:
     completeness = 1 - (total_missing / total_cells)
     # Uniqueness: penalise fully-duplicated rows.
     uniqueness = 1 - (dup_rows / max(1, n_rows))
-    # Validity: fraction of columns that inferred to a concrete (non-object) type.
-    typed_cols = sum(1 for c in columns if c["dtype"] != "object")
+    # Validity: fraction of columns that inferred to a concrete (non-text) type.
+    # Text is "object" in pandas <3 and "str"/"string" in pandas 3.
+    text_dtypes = {"object", "str", "string"}
+    typed_cols = sum(1 for c in columns if c["dtype"] not in text_dtypes)
     validity = typed_cols / max(1, n_cols)
     # Consistency: penalise "junk" columns (all-null or single-value constant).
     junk_cols = sum(
