@@ -1,38 +1,39 @@
+# Build -> push to Artifact Registry -> deploy to Cloud Run.
+# The Gemini key is NOT a build input: Cloud Run reads it from Secret Manager
+# (secret "gemini-api-key") at runtime. See DEPLOYMENT.md.
+#
+#   gcloud builds submit --config deployment/cloudbuild.yaml .
+substitutions:
+  _REGION: us-central1
+  _REPO: insightforge
+  _SERVICE: insightforge
+  _MEMORY: 512Mi
+  _GEMINI_MODEL: gemini-2.5-flash
+
 steps:
-  # Build the container image
-  - name: 'gcr.io/cloud-builders/docker'
-    args:
-      - 'build'
-      - '-t'
-      - 'gcr.io/$PROJECT_ID/insightforge:$SHORT_SHA'
-      - '.'
+  - name: gcr.io/cloud-builders/docker
+    args: ['build', '-f', 'dockerfile', '-t', '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/app:$BUILD_ID', '.']
 
-  # Push the container image to Container Registry
-  - name: 'gcr.io/cloud-builders/docker'
-    args:
-      - 'push'
-      - 'gcr.io/$PROJECT_ID/insightforge:$SHORT_SHA'
+  - name: gcr.io/cloud-builders/docker
+    args: ['push', '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/app:$BUILD_ID']
 
-  # Deploy container image to Cloud Run
-  - name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+  - name: gcr.io/google.com/cloudsdktool/cloud-sdk
     entrypoint: gcloud
     args:
-      - 'run'
-      - 'deploy'
-      - 'insightforge'
-      - '--image'
-      - 'gcr.io/$PROJECT_ID/insightforge:$SHORT_SHA'
-      - '--region'
-      - 'us-central1'
-      - '--platform'
-      - 'managed'
-      - '--allow-unauthenticated'
-      - '--set-env-vars'
-      - 'GROQ_API_KEY=${_GROQ_API_KEY},GOOGLE_API_KEY=${_GOOGLE_API_KEY}'
-
-substitutions:
-  _GROQ_API_KEY: ""  # Set via command line: --substitutions=_GROQ_API_KEY=your_key
-  _GOOGLE_API_KEY: ""  # Set via command line: --substitutions=_GOOGLE_API_KEY=your_key
+      - run
+      - deploy
+      - ${_SERVICE}
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/app:$BUILD_ID
+      - --region=${_REGION}
+      - --allow-unauthenticated
+      - --min-instances=0
+      - --max-instances=1
+      - --cpu=1
+      - --memory=${_MEMORY}
+      - --timeout=3600
+      - --session-affinity
+      - --set-secrets=GOOGLE_API_KEY=gemini-api-key:latest
+      - --set-env-vars=GEMINI_MODEL=${_GEMINI_MODEL}
 
 images:
-  - 'gcr.io/$PROJECT_ID/insightforge:$SHORT_SHA' 
+  - '${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/app:$BUILD_ID'
