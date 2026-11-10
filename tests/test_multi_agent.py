@@ -15,6 +15,7 @@ from agents.orchestrator import root_agent as orchestrator
 from agents.data_scout import root_agent as data_scout
 from agents.analyst import root_agent as analyst
 from agents.report_writer import root_agent as report_writer
+from agents.settings import DEFAULT_GEMINI_MODEL
 
 
 class TestAgentHierarchy:
@@ -54,6 +55,6 @@ class TestAgentHierarchy:
         assert len(report_writer.tools) == 0
 
     def test_all_agents_use_gemini(self):
-        """All agents should use Gemini 2.5 Flash."""
+        """All agents should use the configured Gemini model (default when unset)."""
         for agent in [orchestrator, data_scout, analyst, report_writer]:
-            assert agent.model == "gemini-2.5-flash"
+            assert agent.model == DEFAULT_GEMINI_MODEL

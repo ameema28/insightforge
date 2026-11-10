@@ -12,10 +12,11 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 from google.adk import Agent
+from agents.settings import get_gemini_model
 
 root_agent = Agent(
     name="report_writer",
-    model="gemini-2.5-flash",
+    model=get_gemini_model(),
     instruction="""
 You are the Report Writer, a specialist in business communication.
 

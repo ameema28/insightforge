@@ -13,11 +13,12 @@ project_root = Path(__file__).parent.parent
 sys.path.insert(0, str(project_root))
 
 from google.adk import Agent
+from agents.settings import get_gemini_model
 from agents.tools import analyze_csv, data_quality_report
 
 root_agent = Agent(
     name="data_scout",
-    model="gemini-2.5-flash",
+    model=get_gemini_model(),
     instruction="""
 You are the Data Scout, a specialist in data ingestion and validation.
 

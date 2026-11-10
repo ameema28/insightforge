@@ -18,12 +18,13 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from google.adk import Agent
+from agents.settings import get_gemini_model
 from agents.tools import analyze_csv, generate_chart
 
 # Build the agent - this is what ADK discovers
 root_agent = Agent(
     name="insightforge_v1",
-    model="gemini-2.5-flash",
+    model=get_gemini_model(),
     instruction="""
 You are InsightForge, a professional data analyst assistant specializing in business intelligence.
 

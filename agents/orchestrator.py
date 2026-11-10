@@ -16,6 +16,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from google.adk import Agent
+from agents.settings import get_gemini_model
 from agents.tools import analyze_csv, generate_chart
 from security.guardrails import injection_guardrail, rate_limiter, validate_input
 
@@ -27,7 +28,7 @@ from agents.report_writer import root_agent as report_writer_agent
 
 root_agent = Agent(
     name="insightforge_orchestrator",
-    model="gemini-2.5-flash",
+    model=get_gemini_model(),
     instruction="""
 You are InsightForge, the Orchestrator of a multi-agent Business Intelligence system.
 

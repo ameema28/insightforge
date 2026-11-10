@@ -12,6 +12,7 @@ import pytest
 
 from agents.tools import analyze_csv, generate_chart, _validate_file_path, _redact_pii
 from agents.agent import root_agent
+from agents.settings import DEFAULT_GEMINI_MODEL
 
 
 class TestSecurityGuardrails:
@@ -128,8 +129,8 @@ class TestAgentInitialization:
         assert root_agent.name == "insightforge_v1"
 
     def test_agent_model(self):
-        """Agent should use Gemini 2.5 Flash."""
-        assert root_agent.model == "gemini-2.5-flash"
+        """Agent should use the configured Gemini model (default when unset)."""
+        assert root_agent.model == DEFAULT_GEMINI_MODEL
 
     def test_agent_has_tools(self):
         """Agent must have data tools attached."""
