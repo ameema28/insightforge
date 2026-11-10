@@ -59,6 +59,17 @@ def build_pipeline(models: Optional[dict[str, Any]] = None) -> SequentialAgent:
     )
 
 
+def make_pipeline(mode: Optional[str] = None, **kwargs: Any) -> "InsightForgePipeline":
+    """Pipeline for the current mode: Gemini ('live') or stand-ins ('offline')."""
+    from agents.settings import get_mode
+
+    if (mode or get_mode()) == "offline":
+        from agents.offline_llm import offline_models
+
+        kwargs["models"] = offline_models()
+    return InsightForgePipeline(**kwargs)
+
+
 class ChartCapturePlugin(BasePlugin):
     """Takes chart images out of tool results and keeps them for the UI."""
 

@@ -18,7 +18,9 @@ load_dotenv()
 
 import streamlit as st
 from agents.memory import memory_bank
-from agents.pipeline import InsightForgePipeline
+from agents.offline_llm import OFFLINE_LABEL
+from agents.pipeline import make_pipeline
+from agents.settings import get_gemini_model, get_mode
 from security.guardrails import sanitize_output, validate_input
 
 SAMPLE_FILES = {
@@ -64,10 +66,13 @@ st.markdown(
 )
 
 
+MODE = get_mode()
+
+
 @st.cache_resource
-def get_pipeline() -> InsightForgePipeline:
+def get_pipeline():
     """One pipeline (Runner + session service) per server process."""
-    return InsightForgePipeline()
+    return make_pipeline(MODE)
 
 
 def initialize_session() -> None:
@@ -112,6 +117,10 @@ def render_sidebar() -> None:
 
         st.markdown("---")
         st.subheader("ℹ️ Session")
+        if MODE == "live":
+            st.success(f"Live mode: Gemini ({get_gemini_model()})")
+        else:
+            st.warning("Offline demo mode (no Gemini key set)")
         st.text(f"Session: {st.session_state.session_id}")
         st.text(f"File: {st.session_state.file_label or 'none'}")
         st.markdown("---")
@@ -137,14 +146,24 @@ def render_sidebar() -> None:
             st.rerun()
 
 
+HERO_LIVE = (
+    "Upload messy business data and ask questions in plain English. "
+    "A pipeline of Google ADK agents (Data Scout, Analyst, Report Writer) "
+    "powered by Gemini profiles it, analyzes it, and writes the report."
+)
+HERO_OFFLINE = (
+    "Upload messy business data and ask questions about it. The same ADK "
+    "pipeline (Data Scout, Analyst, Report Writer) runs with deterministic "
+    "stand-ins: pandas computations and fixed text templates."
+)
+
+
 def render_hero() -> None:
     st.markdown(
-        """
+        f"""
         <div class="if-hero">
           <h1>🔍 InsightForge</h1>
-          <p>Upload messy business data and ask questions in plain English.
-             A pipeline of Google ADK agents (Data Scout, Analyst, Report Writer)
-             profiles it, analyzes it, and writes the report.</p>
+          <p>{HERO_LIVE if MODE == "live" else HERO_OFFLINE}</p>
           <div style="margin-top:12px">
             <span class="if-pill">Google ADK</span>
             <span class="if-pill">Data-Quality Scoring</span>
@@ -252,6 +271,8 @@ def render_trace() -> None:
 
 def render_chat() -> None:
     render_hero()
+    if MODE == "offline":
+        st.info(OFFLINE_LABEL)
     render_file_stats()
     render_example_prompts()
     st.markdown("### 💬 Chat with InsightForge")

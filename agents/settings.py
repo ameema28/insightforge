@@ -15,3 +15,19 @@ def get_gemini_model() -> str:
     """Gemini model name used by every ADK agent (env: GEMINI_MODEL)."""
     value = os.getenv("GEMINI_MODEL", "").strip()
     return value or DEFAULT_GEMINI_MODEL
+
+
+def _truthy(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def get_mode() -> str:
+    """'live' when a Gemini API key is set, else 'offline'.
+
+    INSIGHTFORGE_OFFLINE=1 forces offline mode even when a key is set.
+    Vertex AI / ADC credentials alone are not supported and give 'offline'.
+    """
+    if _truthy("INSIGHTFORGE_OFFLINE"):
+        return "offline"
+    has_key = any(os.getenv(v, "").strip() for v in ("GOOGLE_API_KEY", "GEMINI_API_KEY"))
+    return "live" if has_key else "offline"
