@@ -1,7 +1,6 @@
 """P3 / M12 / M13: column roles, generic breakdowns, rate breakdowns, chart rules."""
 
 import base64
-import io
 import re
 
 import pandas as pd
