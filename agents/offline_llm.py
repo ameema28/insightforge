@@ -2,33 +2,35 @@
 Offline demo mode: deterministic stand-ins for the three pipeline agents.
 
 When no Gemini key is set, each pipeline agent gets an `OfflineLlm` instead of
-Gemini. The ADK pipeline itself is unchanged: the same agents run in the same
-order and call the same tools through ADK. Only the "model" differs:
+Gemini. The ADK pipeline itself is unchanged: the same router, the same agents
+and the same tools through ADK. Only the "model" differs:
 
+- it reads its router task and the earlier agents' handoffs from its
+  rendered instruction (the same session-state text the live model gets),
 - it picks tool calls with fixed keyword rules, and
-- it writes replies from fixed templates filled with the tool outputs
-  (pandas computations).
+- it writes answer-first replies from fixed templates filled with the tool
+  outputs (agents/offline_answers.py).
 
 No language model is involved, and nothing here generates free text.
 """
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 
-from agents.handoff import roles_from_handoff
+from agents import offline_answers as oa
+from agents.handoff import ANALYST_HEADER, SCOUT_HEADER, roles_from_handoff
+from agents.pipeline_prompts import TASKS
 
 OFFLINE_LABEL = (
     "Offline demo mode: no language model is used. Each pipeline step runs "
     "fixed rules and text templates over pandas computations."
 )
 
-CHART_WORDS = ("chart", "graph", "plot", "visualize", "visualise", "histogram", "scatter")
 
 # --------------------------------------------------------------------------- #
 # Reading the request
@@ -38,7 +40,7 @@ def _texts(content: types.Content) -> list[str]:
 
 
 def _current_turn(llm_request) -> tuple[str, str, list[types.Content]]:
-    """(question, file_path, contents since the current question)."""
+    """(question, file name, contents since the current question)."""
     contents = list(llm_request.contents or [])
     for i in range(len(contents) - 1, -1, -1):
         for t in _texts(contents[i]):
@@ -57,6 +59,37 @@ def _tool_results(turn: list[types.Content]) -> dict[str, str]:
                 out[p.function_response.name] = str(resp.get("result", resp))
     return out
 
+
+def system_text(llm_request) -> str:
+    """The rendered instruction (static prompt + pipeline suffix with state)."""
+    si = getattr(llm_request.config, "system_instruction", None) if llm_request.config else None
+    if si is None:
+        return ""
+    if isinstance(si, str):
+        return si
+    parts = getattr(si, "parts", None) or []
+    return "".join(getattr(p, "text", "") or "" for p in parts)
+
+
+def _section(text: str, header: str) -> str:
+    """The handoff block that starts with `header`: its '- ' / '  - ' lines."""
+    if header not in text:
+        return ""
+    block = text.split(header, 1)[1]
+    lines = [header]
+    for line in block.splitlines()[1:]:
+        if not line.startswith(("- ", "  ")):
+            break
+        lines.append(line)
+    return "\n".join(lines)
+
+
+def _last_call_args(llm_request, name: str) -> dict[str, Any]:
+    for c in reversed(llm_request.contents or []):
+        for p in c.parts or []:
+            if p.function_call and p.function_call.name == name:
+                return dict(p.function_call.args or {})
+    return {}
 
 
 # --------------------------------------------------------------------------- #
@@ -85,9 +118,10 @@ def chart_columns_from_roles(question: str, roles: dict) -> tuple[str, str]:
 
     y: a measure named in the question, else the units column if the question
     says units/quantity, else the value column (revenue, sales, amount, ...
-    synonyms), else "count". x: a non-ID column named in the question, else a
-    role word (region, product, date), else a date column for line charts,
-    else the best group column. ID-like columns are never chosen.
+    synonyms), else "count". x: a group column named in the question, else
+    another non-ID column named in it, else a role word (region, product,
+    date), else a date column for line charts, else the best group column.
+    ID-like columns are never chosen.
     """
     from agents import columns as cr
 
@@ -127,102 +161,12 @@ def chart_columns_from_roles(question: str, roles: dict) -> tuple[str, str]:
 
 
 # --------------------------------------------------------------------------- #
-# Templates
+# The stand-in model
 # --------------------------------------------------------------------------- #
 def _is_error(report: str) -> bool:
     return report.startswith(("SECURITY_ERROR", "PROCESSING_ERROR", "ERROR"))
 
 
-def scout_reply(report: str) -> str:
-    if _is_error(report):
-        return f"Could not profile the file. Tool message: {report}"
-    score = re.search(r"DATA QUALITY SCORE:\s*(.+)", report)
-    size = re.search(r"Rows:\s*([\d,]+)\s*\|\s*Columns:\s*(\d+)", report)
-    flags = re.findall(r"^\s*-\s+(.+)$", report.split("FLAGS", 1)[-1], flags=re.M)
-    lines = ["Data profile (robust loader):"]
-    if score:
-        lines.append(f"- Data quality score: {score.group(1).strip()}")
-    if size:
-        lines.append(f"- Rows: {size.group(1)} | Columns: {size.group(2)}")
-    lines += [f"- Flag: {f.strip()}" for f in flags]
-    return "\n".join(lines)
-
-
-def analyst_reply(tool: str, report: str, args: dict[str, Any]) -> str:
-    if _is_error(report):
-        return f"The {tool} step failed. Tool message: {report}"
-    if tool == "generate_chart":
-        return (f"Chart: {args.get('y_column')} by {args.get('x_column')} "
-                f"({args.get('chart_type', 'bar')} chart), shown below.")
-    keep = []
-    for line in report.splitlines():
-        s = line.strip()
-        if not s or set(s) <= set("=-") or s.startswith(("Data Types:", "Missing Breakdown:",
-                                                          "DATA SCOUT REPORT", "File:")):
-            continue
-        keep.append(f"- {s}" if not s.isupper() else f"\n{s.title()}:")
-    return "Statistics (pandas):\n" + "\n".join(keep)
-
-
-_SAID_RE = re.compile(r"^\[(\w+)\] said: ", re.S)
-
-
-def _agent_replies(turn: list[types.Content]) -> str:
-    """Text of the earlier agents' replies only.
-
-    ADK shows other agents' events to this agent as "For context:" text
-    parts. Their tool results arrive there as a Python dict repr
-    ("[analyst] `analyze_csv` tool returned result: {'result': '...\\n...'}"),
-    with escaped newlines; parsing that would leak raw tool text into the
-    summary. Only "[agent] said: ..." parts are used.
-    """
-    out = []
-    for c in turn:
-        for t in _texts(c):
-            m = _SAID_RE.match(t)
-            if m:
-                out.append(t[m.end():])
-    return "\n".join(out)
-
-
-def system_text(llm_request) -> str:
-    """The rendered instruction (static prompt + pipeline suffix with state)."""
-    si = getattr(llm_request.config, "system_instruction", None) if llm_request.config else None
-    if si is None:
-        return ""
-    if isinstance(si, str):
-        return si
-    parts = getattr(si, "parts", None) or []
-    return "".join(getattr(p, "text", "") or "" for p in parts)
-
-
-def writer_reply(turn: list[types.Content], handoffs: str = "") -> str:
-    """Template summary from the session-state handoffs (and earlier replies)."""
-    context = handoffs + "\n" + _agent_replies(turn)
-    picks = []
-    for label, pattern in [
-        ("Data quality score", r"Data quality score:\s*([^\n]+)"),
-        ("Size", r"(Rows:\s*[\d,]+\s*\|\s*Columns:\s*\d+)"),
-        ("Missing or unreadable values (total)", r"Missing Values \(Total\):\s*([^\n]+)"),
-    ]:
-        m = re.search(pattern, context)
-        if m:
-            picks.append(f"- {label}: {m.group(1).strip()}")
-    picks += [f"- {m.group(1).strip()}"
-              for m in re.finditer(r"^- (Top [^:\n]+ by [^:\n]+:[^\n]+)$", context, re.M)]
-    picks += [f"- Flag: {f.strip()}" for f in re.findall(r"Flag:\s*([^\n]+)", context)]
-    chart = re.search(r"(Chart: [^\n]+)", context)
-    if chart:
-        picks.append(f"- {chart.group(1).strip()}")
-    if not picks:
-        return "Template summary: no figures were produced by the earlier steps."
-    return ("Template summary (fixed wording; figures copied from the steps above):\n"
-            + "\n".join(dict.fromkeys(picks)))
-
-
-# --------------------------------------------------------------------------- #
-# The stand-in model
-# --------------------------------------------------------------------------- #
 def _call(name: str, **args: Any) -> types.Content:
     return types.Content(role="model", parts=[
         types.Part(function_call=types.FunctionCall(name=name, args=args))])
@@ -239,40 +183,64 @@ class OfflineLlm(BaseLlm):
     role: str
 
     def respond(self, llm_request) -> types.Content:
-        question, file_path, turn = _current_turn(llm_request)
+        question, file_name, turn = _current_turn(llm_request)
         results = _tool_results(turn)
+        system = system_text(llm_request)
         if self.role == "data_scout":
-            if "data_quality_report" not in results:
-                return _call("data_quality_report", file_path=file_path)
-            return _say(scout_reply(results["data_quality_report"]))
+            return self._scout(question, file_name, results, system)
         if self.role == "analyst":
-            if any(w in question.lower() for w in CHART_WORDS):
-                if "generate_chart" not in results:
-                    roles = roles_from_handoff(system_text(llm_request))
-                    if not roles["columns"]:
-                        return _say("The chart step failed: the Data Scout found no columns.")
-                    x, y = chart_columns_from_roles(question, roles)
-                    return _call("generate_chart", file_path=file_path, x_column=x,
-                                 y_column=y, chart_type=chart_type_for(question))
-                args = _last_call_args(llm_request, "generate_chart")
-                return _say(analyst_reply("generate_chart", results["generate_chart"], args))
-            if "analyze_csv" not in results:
-                return _call("analyze_csv", file_path=file_path)
-            return _say(analyst_reply("analyze_csv", results["analyze_csv"], {}))
+            return self._analyst(llm_request, question, file_name, results, system)
         if self.role == "report_writer":
-            return _say(writer_reply(turn, system_text(llm_request)))
+            handoffs = "\n".join(filter(None, [_section(system, SCOUT_HEADER),
+                                               _section(system, ANALYST_HEADER)]))
+            return _say(oa.writer_summary(handoffs))
         return _say(f"Unknown offline role: {self.role}")
+
+    @staticmethod
+    def _scout(question, file_name, results, system) -> types.Content:
+        if "data_quality_report" not in results:
+            return _call("data_quality_report", file_path=file_name)
+        report = results["data_quality_report"]
+        if _is_error(report):
+            return _say(f"Could not profile the file. Tool message: {report}")
+        if TASKS["scout_short"] in system:
+            return _say(oa.scout_short(report))
+        if TASKS["scout_full"] in system:
+            return _say("Data profile:\n" + "\n".join(oa.scout_bullets(oa.parse_profile(report))))
+        return _say(oa.scout_answer(question, report))  # final step (or no task: standalone)
+
+    @staticmethod
+    def _analyst(llm_request, question, file_name, results, system) -> types.Content:
+        roles = roles_from_handoff(_section(system, SCOUT_HEADER))
+        if TASKS["analyst_chart_final"] in system:
+            if "generate_chart" not in results:
+                if not roles["columns"]:
+                    return _say("The chart step failed: the Data Scout found no columns.")
+                x, y = chart_columns_from_roles(question, roles)
+                return _call("generate_chart", file_path=file_name, x_column=x, y_column=y,
+                             chart_type=chart_type_for(question))
+            note = results["generate_chart"]
+            if _is_error(note):
+                return _say(f"The generate_chart step failed. Tool message: {note}")
+            return _say(oa.chart_answer(note, _last_call_args(llm_request, "generate_chart")))
+        if "analyze_csv" not in results:
+            return _call("analyze_csv", file_path=file_name)
+        analysis = results["analyze_csv"]
+        if _is_error(analysis):
+            return _say(f"The analyze_csv step failed. Tool message: {analysis}")
+        if TASKS["analyst_for_summary"] in system:
+            return _say(oa.analyst_summary_bullets(analysis))
+        if "group_breakdown" not in results:
+            plan = oa.stats_plan(question, roles, analysis)
+            if plan:
+                return _call("group_breakdown", file_path=file_name, group_column=plan.group,
+                             measure_column=plan.measure or "")
+        texts = [analysis] + [results[k] for k in ("group_breakdown",) if k in results
+                              and not _is_error(results[k])]
+        return _say(oa.stats_answer(question, roles, texts))
 
     async def generate_content_async(self, llm_request, stream: bool = False):
         yield LlmResponse(content=self.respond(llm_request))
-
-
-def _last_call_args(llm_request, name: str) -> dict[str, Any]:
-    for c in reversed(llm_request.contents or []):
-        for p in c.parts or []:
-            if p.function_call and p.function_call.name == name:
-                return dict(p.function_call.args or {})
-    return {}
 
 
 def offline_models() -> dict[str, OfflineLlm]:

@@ -36,4 +36,4 @@ def test_analyze_csv_reports_split_and_top_names(sample_csv, messy_csv):
 
 def test_offline_answer_names_highest_revenue_region(sample_csv):
     result = make_pipeline("offline").run("s", "Which region has the highest revenue?", sample_csv)
-    assert "Top Region by total Revenue: East (1,600)" in result.text
+    assert "Answer: East has the highest total Revenue (1,600)." in result.text

@@ -217,6 +217,6 @@ def test_app_live_budget_spent_falls_back_to_offline(monkeypatch, per_min, per_d
     second = _last_answer(at)
     assert f"shared {which} limit has been reached" in second
     assert "**offline demo mode**" in second
-    assert "Data profile (robust loader)" in second  # offline template answer
+    assert "Answer: The file has 5 columns." in second  # offline answer-first reply
     assert "busy right now" not in second and "Please try again" not in second
     st.cache_resource.clear()

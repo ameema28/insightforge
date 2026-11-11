@@ -28,6 +28,7 @@ from google.genai import types
 
 from agents.columns import file_roles
 from agents.handoff import analyst_handoff, scout_handoff
+from agents.pipeline_prompts import tasks_for
 from agents.router import SCOPE_REPLY, Route, route_question
 
 FLOW_NAME = "insightforge_pipeline"
@@ -82,7 +83,8 @@ class InsightForgeFlow(BaseAgent):
         route = self.route(ctx)
         info = route.as_dict()
         info["ms"] = int(round((time.perf_counter() - started) * 1000))
-        yield state_event(self.name, ctx.invocation_id, {"route": info})
+        yield state_event(self.name, ctx.invocation_id,
+                          {"route": info, **tasks_for(route.intent)})
         if not route.agents:
             yield say(self.name, ctx.invocation_id, SCOPE_REPLY)
             return
