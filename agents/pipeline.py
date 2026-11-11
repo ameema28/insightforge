@@ -202,6 +202,10 @@ class PipelineResult:
     tool_args: list[dict] = field(default_factory=list)
     # {"intent", "agents", "matched", "v", "ms"} from agents/router.py
     route: dict = field(default_factory=dict)
+    # {"status", "checked", "unmatched", "retried"} from agents/verifier.py
+    answer_check: dict = field(default_factory=dict)
+    # final-agent replies replaced by the one verifier retry (agent, text)
+    superseded: list[tuple[str, str]] = field(default_factory=list)
 
     @property
     def text(self) -> str:
@@ -342,6 +346,19 @@ class InsightForgePipeline:
                 self.trace.record(event.invocation_id, session_id, event="route",
                                   agent=ROUTER, route=result.route["intent"],
                                   duration_ms=result.route.get("ms"))
+            if delta.get("verifier_feedback") and result.route.get("agents"):
+                # the final agent's reply failed the check and is about to be retried
+                final = result.route["agents"][-1]
+                for i in range(len(result.sections) - 1, -1, -1):
+                    if result.sections[i][0] == final:
+                        result.superseded.append(result.sections.pop(i))
+                        break
+            if delta.get("answer_check"):
+                result.answer_check = dict(delta["answer_check"])
+                # status only: never the figures or the answer text
+                self.trace.record(event.invocation_id, session_id, event="verify",
+                                  agent="verifier", status=result.answer_check["status"],
+                                  duration_ms=result.answer_check.get("ms"))
             if author == FLOW_NAME:
                 author = ROUTER
             if author in PIPELINE_AGENTS and author not in result.agents_run:

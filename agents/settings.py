@@ -108,7 +108,8 @@ def global_llm_calls_per_day() -> int:
 
 def max_llm_calls_per_question() -> int:
     # Model calls per question depend on the route: quality 2 (Scout), stats and
-    # chart 4 (Scout 2 + Analyst 2), summary 5 (+ Writer 1); off-topic 0.
+    # chart 4 (Scout 2 + Analyst 2), summary 5 (+ Writer 1); off-topic 0. A
+    # verifier retry of the final agent adds 1-2.
     return get_int("MAX_LLM_CALLS_PER_QUESTION", 8)
 
 

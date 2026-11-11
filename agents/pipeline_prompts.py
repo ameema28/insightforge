@@ -85,6 +85,12 @@ TASKS = {
         "most 3 bullets each. Use only figures that appear in the findings above. Do not "
         "copy the earlier steps' text."
     ),
+    # Set as verifier_feedback before the one retry of the final agent.
+    "verifier_feedback": (
+        "VERIFIER: these figures in your previous answer were not found in this question's "
+        "tool outputs: {figures}. Rewrite your answer, starting with 'Answer:', using only "
+        "figures that appear in the tool outputs."
+    ),
 }
 
 

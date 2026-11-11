@@ -30,7 +30,9 @@ def test_one_json_line_per_step_with_exact_fields(caplog, sample_csv):
     assert sum(e == "model" for e, _, _ in events) == 4
     assert ("tool", "data_scout", "data_quality_report") in events
     assert ("tool", "analyst", "generate_chart") in events
-    assert all(s["status"] == "ok" and s["error_type"] is None for s in lines)
+    assert [s["status"] for s in lines if s["event"] == "verify"] == ["verified"]
+    assert all(s["status"] == "ok" and s["error_type"] is None
+               for s in lines if s["event"] != "verify")
     assert all(isinstance(s["duration_ms"], int) and s["duration_ms"] >= 0 for s in lines)
     assert {s["mode"] for s in lines} == {"offline"}
     assert {s["session"] for s in lines} == {lines[0]["session"]}

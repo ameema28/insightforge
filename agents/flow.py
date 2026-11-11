@@ -28,8 +28,9 @@ from google.genai import types
 
 from agents.columns import file_roles
 from agents.handoff import analyst_handoff, scout_handoff
-from agents.pipeline_prompts import tasks_for
+from agents.pipeline_prompts import TASKS, tasks_for
 from agents.router import SCOPE_REPLY, Route, route_question
+from agents.verifier import verify
 
 FLOW_NAME = "insightforge_pipeline"
 
@@ -70,13 +71,28 @@ class InsightForgeFlow(BaseAgent):
         roles = file_roles(ctx.session.state.get("file_path"))
         return route_question(question_of(ctx), roles.get("columns", []), roles)
 
-    async def run_agent(self, ctx: InvocationContext, name: str, seen: dict):
-        """Run one sub-agent; collect the state changes its events carry."""
+    async def run_agent(self, ctx: InvocationContext, name: str, seen: dict, reply: dict):
+        """Run one sub-agent; collect the state changes its events carry and
+        its last text reply (reply["text"])."""
         async with Aclosing(self.agent(name).run_async(ctx)) as agen:
             async for event in agen:
                 if event.actions and event.actions.state_delta:
                     seen.update(event.actions.state_delta)
+                if event.author == name and event.content and event.content.parts \
+                        and not event.partial:
+                    said = "".join(p.text for p in event.content.parts
+                                   if p.text and not p.thought).strip()
+                    if said:
+                        reply["text"] = said
                 yield event
+
+    @staticmethod
+    def evidence(seen: dict, ctx: InvocationContext) -> list:
+        """This question's tool outputs (as the model saw them) + structured results."""
+        def get(key):
+            return seen.get(key, ctx.session.state.get(key))
+
+        return [*(get("evidence") or []), get("scout_result") or {}, get("analyst_result") or {}]
 
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
         started = time.perf_counter()
@@ -86,15 +102,39 @@ class InsightForgeFlow(BaseAgent):
         yield state_event(self.name, ctx.invocation_id,
                           {"route": info, **tasks_for(route.intent)})
         if not route.agents:
-            yield say(self.name, ctx.invocation_id, SCOPE_REPLY)
+            check = {**verify(SCOPE_REPLY, []).as_dict(), "retried": False, "ms": 0}
+            yield say(self.name, ctx.invocation_id, SCOPE_REPLY, {"answer_check": check})
             return
         seen: dict = {}
+        reply: dict = {}
         for name in route.agents:
-            async for event in self.run_agent(ctx, name, seen):
+            reply = {}
+            async for event in self.run_agent(ctx, name, seen, reply):
                 yield event
             handoff = self.handoff_after(name, seen, ctx)
             if handoff:
                 yield state_event(self.name, ctx.invocation_id, handoff)
+
+        # Verifier: every figure in the final answer must be in the tool outputs.
+        question = question_of(ctx)
+        t0 = time.perf_counter()
+        check = verify(reply.get("text", ""), self.evidence(seen, ctx), question)
+        spent = time.perf_counter() - t0
+        retried = False
+        if check.status == "unverified":
+            note = TASKS["verifier_feedback"].format(figures=", ".join(check.unmatched))
+            yield state_event(self.name, ctx.invocation_id, {"verifier_feedback": note})
+            reply = {}
+            async for event in self.run_agent(ctx, route.final_agent, seen, reply):
+                yield event
+            retried = True
+            t0 = time.perf_counter()
+            check = verify(reply.get("text", ""), self.evidence(seen, ctx), question)
+            spent += time.perf_counter() - t0
+        yield state_event(self.name, ctx.invocation_id, {
+            "answer_check": {**check.as_dict(), "retried": retried,
+                             "ms": int(round(spent * 1000))},
+            "verifier_feedback": None})
 
     @staticmethod
     def handoff_after(name: str, seen: dict, ctx: InvocationContext) -> dict:
