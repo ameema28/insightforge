@@ -1,6 +1,9 @@
 """A4: request timeout, one retry on transient model errors, labelled offline fallback."""
 
 import asyncio
+import json
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 import pytest
@@ -13,13 +16,16 @@ from streamlit.testing.v1 import AppTest
 import agents.models as models_mod
 import agents.pipeline as pipeline_mod
 from agents.models import (
+    INTERNAL_NOTE,
     REQUEST_TIMEOUT_MS,
+    LoopSafeGemini,
     failure_note,
     is_model_failure,
     live_model,
     request_config,
 )
-from agents.pipeline import InsightForgePipeline, make_pipeline
+from agents.pipeline import InsightForgePipeline, PipelineFailed, make_pipeline, run_with_fallback
+from security.guardrails import GlobalLlmBudget
 from tests.conftest import ScriptedLlm, text
 
 APP = str(Path(__file__).parent.parent / "app.py")
@@ -123,10 +129,113 @@ def test_server_error_falls_back_to_labelled_offline_answer(monkeypatch):
     st.cache_resource.clear()
 
 
-def test_a_bug_is_not_hidden_by_the_fallback(monkeypatch):
+def test_any_live_exception_falls_back_to_labelled_offline_answer(monkeypatch):
+    """B2: a bug in live mode still gives the visitor an answer, never 'Error: ...'."""
     msg = _live_app(monkeypatch, RuntimeError("bug"))
-    assert msg["content"] == "Error: the pipeline failed (RuntimeError)."
+    assert "Error" not in msg["content"]
+    assert msg["content"].startswith(INTERNAL_NOTE)
+    assert "East has the highest total Revenue (1,600)." in msg["card"]["html"]
     st.cache_resource.clear()
+
+
+def test_run_with_fallback_offline_failure_raises_pipeline_failed(sample_csv):
+    boom = _Raises(script=[], requests=[], error=KeyError("x"))
+    off = InsightForgePipeline(models={"data_scout": boom, "analyst": boom, "report_writer": boom},
+                               mode="offline")
+    with pytest.raises(PipelineFailed):
+        run_with_fallback(off, lambda: off, "s", "How many rows?", sample_csv)
+
+
+def test_run_with_fallback_live_bug_uses_offline(sample_csv):
+    boom = _Raises(script=[], requests=[], error=RuntimeError("Event loop is closed"))
+    live = InsightForgePipeline(models={"data_scout": boom, "analyst": boom, "report_writer": boom},
+                                mode="live")
+    result, note = run_with_fallback(live, lambda: make_pipeline("offline"), "s",
+                                     "Which region has the highest revenue?", sample_csv)
+    assert note == INTERNAL_NOTE
+    assert "East" in result.text
+
+
+# --------------------------------------------------------------------------- #
+# B1: the live client must survive a new event loop per question
+# --------------------------------------------------------------------------- #
+class _StubGemini(BaseHTTPRequestHandler):
+    """Loopback stand-in for the Gemini REST API (keep-alive, like the real one)."""
+
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *args):
+        pass
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        si = json.dumps(body.get("systemInstruction", ""))
+        contents = body["contents"]
+        start = max((i for i, c in enumerate(contents)
+                     if any("(File:" in p.get("text", "") for p in c["parts"])), default=0)
+        done = {p["functionResponse"]["name"] for c in contents[start:] for p in c["parts"]
+                if "functionResponse" in p}  # tools already run for THIS question
+        f = "sample_sales.csv"
+        if "You are the Data Scout" in si and "data_quality_report" not in done:
+            parts = [{"functionCall": {"name": "data_quality_report", "args": {"file_path": f}}}]
+        elif "You are the Analyst" in si and "analyze_csv" not in done:
+            # parallel calls, as Gemini makes them on the figures route
+            parts = [{"functionCall": {"name": "analyze_csv", "args": {"file_path": f}}},
+                     {"functionCall": {"name": "group_breakdown", "args": {
+                         "file_path": f, "group_column": "Region", "measure_column": "Revenue"}}}]
+        else:
+            parts = [{"text": "Answer: stub reply"}]
+        out = json.dumps({"candidates": [{"content": {"role": "model", "parts": parts},
+                                          "finishReason": "STOP"}]}).encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.end_headers()
+        self.wfile.write(out)
+
+
+@pytest.fixture
+def stub_gemini(monkeypatch, allow_loopback):
+    monkeypatch.setenv("GOOGLE_API_KEY", "test-fake-key-not-real-0000000000")
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _StubGemini)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{srv.server_address[1]}"
+    srv.shutdown()
+    srv.server_close()
+
+
+QUESTIONS = ["What is the data quality of this file?", "Which region has the highest revenue?",
+             "Write an executive summary of this data", "Which region has the highest revenue?"]
+
+
+def _stub_pipeline(cls, base_url):
+    models = {n: cls(model="gemini-3.5-flash-lite", base_url=base_url)
+              for n in ("data_scout", "analyst", "report_writer")}
+    return InsightForgePipeline(models=models, mode="live", request_config=request_config(),
+                                budget=GlobalLlmBudget(1000, 10_000))
+
+
+def test_plain_gemini_fails_on_a_later_question_reproducing_b1(stub_gemini, sample_csv):
+    """Root cause of B1: ADK caches one client (httpx pool) per model, and every
+    question runs in a new event loop, so a pooled connection from the closed
+    loop raises RuntimeError on the next question that reuses it."""
+    pipe = _stub_pipeline(Gemini, stub_gemini)
+    pipe.run("s", QUESTIONS[0], sample_csv)
+    with pytest.raises(RuntimeError, match="Event loop is closed"):
+        pipe.run("s", QUESTIONS[1], sample_csv)
+
+
+def test_loop_safe_gemini_answers_every_question(stub_gemini, sample_csv):
+    pipe = _stub_pipeline(LoopSafeGemini, stub_gemini)
+    for q in QUESTIONS:
+        result = pipe.run("s", q, sample_csv)
+        assert result.sections and result.llm_calls >= 2
+    tools = [t for _, t in result.tool_calls]
+    assert {"analyze_csv", "group_breakdown"} <= set(tools)
+
+
+def test_live_models_are_loop_safe():
+    assert all(isinstance(m, LoopSafeGemini) for m in models_mod.live_models().values())
 
 
 def test_scripted_model_still_works_live(sample_csv):

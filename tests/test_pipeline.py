@@ -13,7 +13,7 @@ from agents.orchestrator import root_agent as orchestrator
 from agents.pipeline import CHART_PLACEHOLDER, IMAGE_PREFIX, InsightForgePipeline
 from agents.report_writer import build_report_writer
 from agents.agent import root_agent as legacy_agent
-from tests.conftest import ScriptedLlm, fn_call, text
+from tests.conftest import ScriptedLlm, declared_tools, fn_call, text
 
 # sha256 of each agent instruction. Orchestrator, Data Scout and the legacy
 # agent are unchanged since commit ff58430 (before Phase 2). Analyst and
@@ -41,9 +41,12 @@ def _scripted_models(csv_path):
         ),
         "analyst": ScriptedLlm(
             script=[
-                fn_call("generate_chart", file_path=csv_path, x_column="Product",
-                        y_column="Revenue", chart_type="bar"),
-                text("analyst: chart made"),
+                # the tool this route offers (B4: a chart only on the chart route)
+                lambda req: fn_call("generate_chart", file_path=csv_path, x_column="Product",
+                                    y_column="Revenue", chart_type="bar")
+                if "generate_chart" in declared_tools(req)
+                else fn_call("analyze_csv", file_path=csv_path),
+                text("analyst: done"),
             ],
             requests=[],
         ),
@@ -69,16 +72,23 @@ def test_pipeline_runs_all_three_agents_with_real_tools(sample_csv):
     result = pipe.run("s1", "Write an executive summary of revenue by product", sample_csv)
 
     assert result.agents_run == ["data_scout", "analyst", "report_writer"]
-    assert result.tool_calls == [("data_scout", "data_quality_report"), ("analyst", "generate_chart")]
+    assert result.tool_calls == [("data_scout", "data_quality_report"), ("analyst", "analyze_csv")]
     assert [a for a, _ in result.sections] == ["data_scout", "analyst", "report_writer"]
     assert "writer: summary" in result.text
+    # The Data Scout's real tool output reached the model.
+    assert "DATA QUALITY SCORE" in str(models["data_scout"].requests[-1].contents)
+
+
+def test_chart_route_runs_the_real_chart_tool(sample_csv):
+    models = _scripted_models(sample_csv)
+    result = InsightForgePipeline(models=models).run(
+        "s1", "Show revenue by product as a bar chart", sample_csv)
+    assert result.tool_calls == [("data_scout", "data_quality_report"), ("analyst", "generate_chart")]
     # The real chart tool ran; the PNG went to the UI, not to the model.
     assert len(result.images) == 1 and result.images[0].startswith(b"\x89PNG")
     last_analyst_request = str(models["analyst"].requests[-1].contents)
     assert CHART_PLACEHOLDER in last_analyst_request
     assert IMAGE_PREFIX not in last_analyst_request
-    # The Data Scout's real tool output reached the model.
-    assert "DATA QUALITY SCORE" in str(models["data_scout"].requests[-1].contents)
 
 
 def test_sessions_are_isolated(sample_csv):

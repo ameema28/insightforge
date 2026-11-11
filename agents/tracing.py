@@ -33,7 +33,7 @@ from google.adk.plugins.base_plugin import BasePlugin
 
 LOGGER_NAME = "insightforge.steps"
 STEP_FIELDS = ("event", "agent", "tool", "duration_ms", "status", "error_type", "mode", "session",
-               "route")
+               "route", "check", "count")
 ERROR_PREFIXES = ("SECURITY_ERROR", "PROCESSING_ERROR", "ERROR")
 
 logger = logging.getLogger(LOGGER_NAME)
@@ -124,6 +124,8 @@ class TracePlugin(BasePlugin):
             "mode": self.mode,
             "session": _session_hash(ctx),
             "route": None,
+            "check": None,
+            "count": None,
         }
         with self._lock:
             self._steps.setdefault(ctx.invocation_id, []).append(step)
@@ -131,11 +133,16 @@ class TracePlugin(BasePlugin):
 
     def record(self, invocation_id: str, session_id: str, *, event: str, agent: str,
                status: str = "ok", route: Optional[str] = None,
-               duration_ms: Optional[int] = None, tool: Optional[str] = None) -> None:
-        """A step that isn't an ADK callback (route, verify, guardrail)."""
+               duration_ms: Optional[int] = None, tool: Optional[str] = None,
+               check: Optional[str] = None, count: Optional[int] = None) -> None:
+        """A step that isn't an ADK callback (route, verify, guardrail).
+
+        `check` names a guardrail check; `count` is a number only (e.g. how
+        many figures failed the Verifier), never the text."""
         step = {"event": event, "agent": agent, "tool": tool, "duration_ms": duration_ms,
                 "status": status, "error_type": None, "mode": self.mode,
-                "session": session_hash(session_id), "route": route}
+                "session": session_hash(session_id), "route": route, "check": check,
+                "count": count}
         with self._lock:
             self._steps.setdefault(invocation_id, []).append(step)
         log_step(step)

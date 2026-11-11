@@ -10,7 +10,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 import agents.pipeline as pipeline_mod
-from tests.conftest import ScriptedLlm, fn_call, text
+from tests.conftest import ScriptedLlm, declared_tools, fn_call, text
 
 APP = str(Path(__file__).parent.parent / "app.py")
 SAMPLE = str(Path(__file__).parent.parent / "sample_sales.csv")
@@ -25,7 +25,9 @@ def _scripted_pipeline_factory(real_cls, analyst_text="analyst says hi"):
                     text("scout says hi")], requests=[]),
                 "analyst": ScriptedLlm(script=[
                     lambda req: fn_call("generate_chart", file_path=_file_in(req),
-                                        x_column="Product", y_column="Revenue"),
+                                        x_column="Product", y_column="Revenue")
+                    if "generate_chart" in declared_tools(req)
+                    else fn_call("analyze_csv", file_path=_file_in(req)),
                     text(analyst_text)], requests=[]),
                 "report_writer": ScriptedLlm(script=[text("writer says hi")], requests=[]),
             }
@@ -80,10 +82,10 @@ def test_sample_button_then_question_runs_all_three_agents(app):
     for label, said in [("Data Scout", "scout says hi"), ("Analyst", "analyst says hi"),
                         ("Report Writer", "writer says hi")]:
         assert label in md and said in md
-    assert len(app.get("imgs")) == 1
+    assert len(app.get("imgs")) == 0  # a summary's Analyst has no chart tool (B4)
     # per-agent steps, tool timings and model-call counts in "How this was worked out"
     assert "**Data Scout** · 2 model calls ·" in md
-    assert "tool `data_quality_report` ·" in md and "tool `generate_chart` ·" in md
+    assert "tool `data_quality_report` ·" in md and "tool `analyze_csv` ·" in md
     assert "**Report Writer** · 1 model call ·" in md
     assert "Model calls for this question: 5." in md
 

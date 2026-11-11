@@ -22,9 +22,9 @@ load_dotenv()
 
 import streamlit as st
 from agents.columns import file_roles
-from agents.models import failure_note, is_model_failure
+from agents.models import NO_ANSWER
 from agents.offline_llm import OFFLINE_LABEL
-from agents.pipeline import CHART_PLACEHOLDER, make_pipeline
+from agents.pipeline import CHART_PLACEHOLDER, PipelineFailed, make_pipeline, run_with_fallback
 from agents.tracing import log_step, session_hash
 from agents.settings import (
     allowed_extensions,
@@ -44,7 +44,6 @@ from agents.uploads import (
     touch_session,
 )
 from security.guardrails import (
-    BudgetExceeded,
     check_question_length,
     injection_guardrail,
     rate_limiter,
@@ -94,13 +93,6 @@ def _offline_fallback_pipeline():
 def get_offline_pipeline():
     """Offline pipeline used when the live model budget is used up."""
     return get_pipeline() if MODE == "offline" else _offline_fallback_pipeline()
-
-
-def fallback_note(error: BudgetExceeded) -> str:
-    which = "daily" if error.kind == "day" else "per-minute"
-    return (f"⏳ The live model's shared {which} limit has been reached, so this answer "
-            "was made in **offline demo mode** (fixed templates over pandas "
-            "computations; no language model).")
 
 
 def initialize_session() -> None:
@@ -387,25 +379,14 @@ def process_prompt(prompt: str) -> None:
         st.session_state.file_path = st.session_state.file_label = None
         add_assistant("Your uploaded file has expired. Please upload it again or pick a sample.")
         return
-    note = ""
     name = st.session_state.file_name
     with st.spinner("Routing the question and running the agents it needs..."):
         try:
-            try:
-                result = pipeline.run(sid, prompt, fp, name)
-            except BudgetExceeded as e:
-                # Live budget used up: answer this question offline, labelled.
-                note = fallback_note(e)
-                result = get_offline_pipeline().run(sid, prompt, fp, name)
-            except Exception as e:
-                # Live model failed (quota, server error after one retry, timeout):
-                # answer offline, labelled. Anything else is a real error.
-                if MODE != "live" or not is_model_failure(e):
-                    raise
-                note = failure_note(e)
-                result = get_offline_pipeline().run(sid, prompt, fp, name)
-        except Exception as e:
-            add_assistant(f"Error: the pipeline failed ({type(e).__name__}).")
+            # Live mode: any failure (budget, model, or a bug) gives a labelled
+            # offline answer. Only the exception type is logged.
+            result, note = run_with_fallback(pipeline, get_offline_pipeline, sid, prompt, fp, name)
+        except PipelineFailed:
+            add_assistant(NO_ANSWER)
             return
 
     export, card = build_card(result, note)

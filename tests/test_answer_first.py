@@ -17,7 +17,7 @@ from agents.tools import fmt_num
 from eval.fixture_data import materialize
 from tests.conftest import ScriptedLlm, fn_call, text
 
-APPROVED_TASK_SHA256 = "8b73e434469fde9ff771467b8b9aab5c555d0e70eee9b19de3f49e862d459c0a"
+APPROVED_TASK_SHA256 = "609bf9dafc948a48eee71c1bf341b102d3d2dc94d6088b8f538a0d850fd4a61b"
 
 QUESTIONS = [
     "What is the data quality of this file?",

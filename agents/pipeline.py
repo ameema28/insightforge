@@ -123,6 +123,44 @@ def make_pipeline(mode: Optional[str] = None, **kwargs: Any) -> "InsightForgePip
     return InsightForgePipeline(mode=mode, **kwargs)
 
 
+class PipelineFailed(Exception):
+    """No answer could be made, not even offline (the app shows NO_ANSWER)."""
+
+
+def run_with_fallback(primary: "InsightForgePipeline", offline_factory, session_id: str,
+                      question: str, file_path: str,
+                      file_name: Optional[str] = None) -> tuple["PipelineResult", str]:
+    """(result, note): run `primary`; in live mode ANY failure answers offline.
+
+    - budget used up -> offline, labelled with budget_note
+    - model failure (quota, 5xx, timeout, network) -> offline, failure_note
+    - any other exception (a bug) -> offline, INTERNAL_NOTE; only the
+      exception type is logged
+    Offline mode has nothing to fall back to: an exception there, or in the
+    offline fallback itself, raises PipelineFailed.
+    """
+    from agents.models import INTERNAL_NOTE, budget_note, failure_note, is_model_failure
+    from agents.tracing import log_step, session_hash
+    from security.guardrails import BudgetExceeded
+
+    try:
+        return primary.run(session_id, question, file_path, file_name), ""
+    except BudgetExceeded as e:
+        note = budget_note(e.kind)
+    except Exception as e:
+        log_step({"event": "fallback", "agent": "pipeline", "mode": primary.mode,
+                  "error_type": type(e).__name__, "session": session_hash(session_id)})
+        if primary.mode != "live":
+            raise PipelineFailed(type(e).__name__) from e
+        note = failure_note(e) if is_model_failure(e) else INTERNAL_NOTE
+    try:
+        return offline_factory().run(session_id, question, file_path, file_name), note
+    except Exception as e:
+        log_step({"event": "fallback", "agent": "pipeline", "mode": "offline",
+                  "error_type": type(e).__name__, "session": session_hash(session_id)})
+        raise PipelineFailed(type(e).__name__) from e
+
+
 class ChartCapturePlugin(BasePlugin):
     """Takes chart images out of tool results and keeps them for the UI."""
 
@@ -174,6 +212,75 @@ class ToolResultPlugin(BasePlugin):
         return {"result": cleaned} if n else None
 
 
+
+
+# Tools each agent may use on each route (B4). The Data Scout only profiles;
+# a summary's Analyst only collects figures; the Writer has no tools.
+ROUTE_TOOLS: dict[str, dict[str, tuple[str, ...]]] = {
+    "quality": {"data_scout": ("data_quality_report",)},
+    "stats": {"data_scout": ("data_quality_report",),
+              "analyst": ("analyze_csv", "group_breakdown")},
+    "chart": {"data_scout": ("data_quality_report",), "analyst": ("generate_chart",)},
+    "summary": {"data_scout": ("data_quality_report",), "analyst": ("analyze_csv",),
+                "report_writer": ()},
+}
+
+
+def allowed_tools(state, agent: str) -> Optional[tuple[str, ...]]:
+    """The tools `agent` may call on this question's route (None: no route set)."""
+    intent = ((state.get("route") if state is not None else None) or {}).get("intent")
+    if intent not in ROUTE_TOOLS:
+        return None
+    return ROUTE_TOOLS[intent].get(agent, ())
+
+
+class ToolScopePlugin(BasePlugin):
+    """Each agent sees and can call only its own tools on the current route.
+
+    - before the model call: tool declarations outside the scope are removed;
+    - before a tool call: an out-of-scope call gets an error result instead of
+      running;
+    - a call to a tool that doesn't exist at all (a hallucinated name, which
+      ADK would raise as ValueError and end the question) also gets an error
+      result, so the model can carry on.
+    """
+
+    def __init__(self) -> None:
+        super().__init__(name="tool_scope")
+
+    @staticmethod
+    def refusal(name: str, allowed) -> dict:
+        return {"result": f"ERROR: the tool '{name}' is not available in this step. "
+                          f"Available: {', '.join(allowed) or 'none'}."}
+
+    async def before_model_callback(self, *, callback_context, llm_request):
+        allowed = allowed_tools(callback_context.state, callback_context.agent_name)
+        config = llm_request.config
+        if allowed is None or config is None or not config.tools:
+            return None
+        kept = []
+        for tool in config.tools:
+            decls = getattr(tool, "function_declarations", None)
+            if decls is None:
+                kept.append(tool)
+                continue
+            tool.function_declarations = [d for d in decls if d.name in allowed]
+            if tool.function_declarations:
+                kept.append(tool)
+        config.tools = kept or None
+        return None
+
+    async def before_tool_callback(self, *, tool, tool_args, tool_context):
+        allowed = allowed_tools(tool_context.state, tool_context.agent_name)
+        if allowed is not None and tool.name not in allowed:
+            return self.refusal(tool.name, allowed)
+        return None
+
+    async def on_tool_error_callback(self, *, tool, tool_args, tool_context, error):
+        if getattr(tool, "description", "") == "Tool not found":
+            allowed = allowed_tools(tool_context.state, tool_context.agent_name)
+            return self.refusal(tool.name, allowed or ())
+        return None
 
 
 class CallCountPlugin(BasePlugin):
@@ -252,8 +359,8 @@ class InsightForgePipeline:
             app_name=APP_NAME,
             agent=self.agent,
             session_service=self.session_service,
-            plugins=[self.trace, self.counter, *(plugins or []), self.charts,
-                     ToolResultPlugin()],
+            plugins=[self.trace, self.counter, ToolScopePlugin(), *(plugins or []),
+                     self.charts, ToolResultPlugin()],
         )
         self.max_llm_calls = max_llm_calls_per_question()
         self.budget = budget or GlobalLlmBudget(
@@ -375,7 +482,8 @@ class InsightForgePipeline:
                 # status only: never the figures or the answer text
                 self.trace.record(event.invocation_id, session_id, event="verify",
                                   agent="verifier", status=result.answer_check["status"],
-                                  duration_ms=result.answer_check.get("ms"))
+                                  duration_ms=result.answer_check.get("ms"),
+                                  count=len(result.answer_check.get("unmatched") or []))
             if author == FLOW_NAME:
                 author = ROUTER
             if author in PIPELINE_AGENTS and author not in result.agents_run:

@@ -19,6 +19,9 @@ The adk-web Orchestrator keeps its plain model name string (unchanged).
 from __future__ import annotations
 
 import asyncio
+from typing import Any, Optional
+
+from pydantic import PrivateAttr
 
 from google.adk.agents.invocation_context import LlmCallsLimitExceededError
 from google.adk.models.google_llm import Gemini
@@ -32,8 +35,33 @@ RUN_TIMEOUT_S = 90
 PIPELINE_AGENTS = ("data_scout", "analyst", "report_writer")
 
 
+class LoopSafeGemini(Gemini):
+    """Gemini whose API client belongs to the current event loop.
+
+    ADK caches one google-genai Client per model object (`cached_property`),
+    and that client keeps an httpx connection pool. The app runs every
+    question in a new event loop (`asyncio.run`), so a pooled connection from
+    the previous question's closed loop raised `RuntimeError: Event loop is
+    closed` on the next question that reused it (reproduced with a loopback
+    stub: OK, fail, OK, fail). The client is rebuilt when the loop changes.
+    """
+
+    _loop_client: Optional[tuple[Any, Any]] = PrivateAttr(default=None)
+
+    @property
+    def api_client(self):  # type: ignore[override]
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        cached = self._loop_client
+        if cached is None or cached[0] is not loop:
+            self._loop_client = (loop, Gemini.api_client.func(self))
+        return self._loop_client[1]
+
+
 def live_model() -> Gemini:
-    return Gemini(
+    return LoopSafeGemini(
         model=get_gemini_model(),
         retry_options=types.HttpRetryOptions(
             attempts=2, initial_delay=1.0, http_status_codes=list(RETRY_STATUS_CODES)),
@@ -61,6 +89,19 @@ def is_model_failure(error: BaseException) -> bool:
         return isinstance(error, (httpx.TimeoutException, httpx.TransportError))
     except ImportError:  # pragma: no cover - httpx ships with google-genai
         return False
+
+
+OFFLINE_TAIL = ("so this answer was made in **offline demo mode** "
+                "(fixed templates over pandas computations; no language model).")
+INTERNAL_NOTE = f"⚠️ The live pipeline hit an internal error, {OFFLINE_TAIL}"
+NO_ANSWER = ("Sorry, I couldn't answer that question from this file. "
+             "Try one of the example questions.")
+
+
+def budget_note(kind: str) -> str:
+    """Label for an answer made offline because the shared live budget is spent."""
+    which = "daily" if kind == "day" else "per-minute"
+    return f"⏳ The live model's shared {which} limit has been reached, {OFFLINE_TAIL}"
 
 
 def failure_note(error: BaseException) -> str:

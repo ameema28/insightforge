@@ -68,6 +68,21 @@ def _no_network(monkeypatch):
     monkeypatch.setattr(socket.socket, "connect", guarded_connect)
 
 
+_REAL_CONNECT = socket.socket.connect
+
+
+@pytest.fixture
+def allow_loopback(monkeypatch):
+    """Opt-in: allow connections to 127.0.0.1 only (a local stub server)."""
+
+    def loopback_only(self, address):
+        if self.family in (socket.AF_INET, socket.AF_INET6) and address[0] != "127.0.0.1":
+            raise RuntimeError(f"Network access is disabled in tests: {address!r}")
+        return _REAL_CONNECT(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", loopback_only)
+
+
 # --------------------------------------------------------------------------- #
 # Fake LLM
 # --------------------------------------------------------------------------- #
@@ -79,6 +94,12 @@ def fn_call(name: str, **args: Any) -> types.Content:
         role="model",
         parts=[types.Part(function_call=types.FunctionCall(name=name, args=args))],
     )
+
+
+def declared_tools(llm_request) -> set[str]:
+    """Tool names the model was offered in this request."""
+    tools = (llm_request.config.tools or []) if llm_request.config else []
+    return {d.name for t in tools for d in (getattr(t, "function_declarations", None) or [])}
 
 
 def text(value: str) -> types.Content:
