@@ -29,7 +29,9 @@ def _scripted_pipeline_factory(real_cls, analyst_text="analyst says hi"):
                     if "generate_chart" in declared_tools(req)
                     else fn_call("analyze_csv", file_path=_file_in(req)),
                     text(analyst_text)], requests=[]),
-                "report_writer": ScriptedLlm(script=[text("writer says hi")], requests=[]),
+                # mentions a column, so the output scope check (D2) keeps it
+                "report_writer": ScriptedLlm(script=[text("writer says hi about Revenue")],
+                                             requests=[]),
             }
         kwargs["models"] = models()
         return real_cls(*args, **kwargs)

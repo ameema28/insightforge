@@ -177,6 +177,22 @@ def worked_out_md(route: dict, steps: list[dict], sections: list[tuple[str, str]
     return "\n".join(out)
 
 
+INPUT_CHECKS = ("injection", "length", "rate")
+OUTPUT_CHECKS = (("figures", "figures"), ("attribution", "attribution"),
+                 ("sanitizer", "sanitizer"), ("pii", "PII"), ("prompt_leak", "prompt-leak"),
+                 ("scope", "scope"))
+
+
+def checks_line(output: dict) -> str:
+    """'Input checks: injection ✓ length ✓ rate ✓ · Output checks: figures ✓ ...'
+    (D3). An answer reaches this point only after every input check passed.
+    Only check names and ✓/✗ are shown, never the matched text."""
+    inputs = " ".join(f"{name} ✓" for name in INPUT_CHECKS)
+    outputs = " ".join(f"{label} {'✓' if output.get(key, True) else '✗'}"
+                       for key, label in OUTPUT_CHECKS)
+    return f"Input checks: {inputs} · Output checks: {outputs}"
+
+
 def example_prompts(roles: dict) -> list[tuple[str, str]]:
     """(label, question) pairs built from the loaded file's own columns."""
     value = roles.get("value_column")

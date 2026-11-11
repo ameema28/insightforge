@@ -49,10 +49,12 @@ from security.guardrails import (
     rate_limiter,
     sanitize_output,
 )
+from security.output_checks import guard_answer, prompt_leak
 from ui_helpers import (
     AGENT_LABELS,
     CSS,
     card_html,
+    checks_line,
     example_prompts,
     file_bar,
     metrics_html,
@@ -287,6 +289,13 @@ def clean_agent_text(text: str) -> str:
     return _UNESCAPED_DOLLAR.sub(r"\\$", text)
 
 
+def clean_trace_text(text: str) -> str:
+    """An earlier agent's reply or a replaced draft, as shown in "How this was
+    worked out": the prompt-leak check applies there too (D1)."""
+    text = clean_agent_text(text)
+    return "(hidden by the prompt-leak check)" if prompt_leak(text) else text
+
+
 def display_message(msg: dict) -> None:
     card = msg.get("card")
     if not card:
@@ -316,21 +325,24 @@ def build_card(result, note: str) -> tuple[str, dict]:
     """(export text, card) for one pipeline result."""
     _, final = result.sections[-1] if result.sections else ("router", "(no text returned)")
     raw = final.replace(CHART_PLACEHOLDER, "").strip() or "(chart shown below)"
-    raw, flagged = sanitize_output(raw)
-    if flagged:
+    # Output guardrails (D1-D3): prompt leak, scope, sanitizer, PII.
+    columns = file_roles(st.session_state.file_path).get("columns", [])
+    raw, checks = guard_answer(raw, result.answer_check, result.evidence, columns,
+                               session_hash(st.session_state.session_id), MODE)
+    if not checks.sanitizer:
         st.warning("Output contained potentially unsafe content and was sanitized.")
     answer_raw, rest_raw = split_answer(raw)
     # card: HTML-escaped by card_html; rest: markdown with `$` escaped
     answer = _UNESCAPED_DOLLAR.sub(r"\\$", answer_raw)
     rest = _UNESCAPED_DOLLAR.sub(r"\\$", rest_raw)
-    status = (result.answer_check or {}).get("status")
+    status = None if checks.replaced else (result.answer_check or {}).get("status")
+    how = worked_out_md(result.route, result.steps, result.sections, result.answer_check,
+                        result.superseded, clean=clean_trace_text)
     card = {
         "note": note,
         "html": card_html(answer_raw, status, result.route),
         "rest": rest,
-        "how": sanitize_output(worked_out_md(result.route, result.steps, result.sections,
-                                             result.answer_check, result.superseded,
-                                             clean=clean_agent_text))[0],
+        "how": sanitize_output(f"{how}\n\n{checks_line(checks.as_dict())}")[0],
     }
     route = " → ".join(AGENT_LABELS.get(a, a) for a in result.route.get("agents", [])) or "none"
     parts = [note, f"**Answer:** {answer}", rest,
@@ -356,7 +368,7 @@ def process_prompt(prompt: str) -> None:
         # Still blocked before any agent runs. The reply doesn't repeat the
         # matched phrase, and the log line holds no text from the question.
         log_step({"event": "guardrail", "agent": "input_guardrail", "status": "blocked",
-                  "mode": MODE, "session": session_hash(st.session_state.session_id)})
+                  "check": "injection", "mode": MODE, "session": session_hash(st.session_state.session_id)})
         add_assistant(f"🛡️ {INJECTION_REPLY}")
         return
     allowed, limit_msg = rate_limiter.check(st.session_state.session_id)
