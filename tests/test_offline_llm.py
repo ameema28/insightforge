@@ -7,8 +7,9 @@ import pytest
 import streamlit as st
 from streamlit.testing.v1 import AppTest
 
-from agents.offline_llm import OFFLINE_LABEL, OUT_OF_SCOPE, in_scope
+from agents.offline_llm import OFFLINE_LABEL
 from agents.pipeline import InsightForgePipeline, make_pipeline
+from agents.router import SCOPE_REPLY
 from agents.settings import get_mode
 
 APP = str(Path(__file__).parent.parent / "app.py")
@@ -61,14 +62,20 @@ def test_make_pipeline_live_uses_configured_model_name():
     assert [a.model for a in pipe.agent.sub_agents] == ["gemini-3.5-flash-lite"] * 3
 
 
-def test_offline_quality_question_runs_all_steps(sample_csv):
+def test_offline_quality_question_runs_only_the_scout(sample_csv):
     result = make_pipeline("offline").run("s", "What is the data quality of this file?", sample_csv)
-    assert result.agents_run == ["data_scout", "analyst", "report_writer"]
-    assert result.tool_calls == [("data_scout", "data_quality_report"), ("analyst", "analyze_csv")]
+    assert result.route["intent"] == "quality"
+    assert result.agents_run == ["data_scout"]
+    assert result.tool_calls == [("data_scout", "data_quality_report")]
     assert "Data quality score:" in result.text
     assert "Rows: 10 | Columns: 5" in result.text
+
+
+def test_offline_summary_runs_all_three_steps(sample_csv):
+    result = make_pipeline("offline").run("s", "Write an executive summary of this data", sample_csv)
+    assert result.agents_run == ["data_scout", "analyst", "report_writer"]
+    assert result.tool_calls == [("data_scout", "data_quality_report"), ("analyst", "analyze_csv")]
     assert "Laptop" in result.text  # product breakdown from analyze_csv
-    assert "Template summary" in dict(result.sections)["report_writer"]
 
 
 def test_offline_is_deterministic(messy_csv):
@@ -90,18 +97,18 @@ def test_offline_line_chart_on_sample(sample_csv):
     assert "Chart: Revenue by" in result.text and "(line chart)" in result.text
 
 
-def test_off_topic_question_is_refused_without_tools(sample_csv):
+def test_off_topic_question_is_refused_by_the_router_without_agents(sample_csv):
     result = make_pipeline("offline").run("s", "What is the capital of France?", sample_csv)
-    assert result.tool_calls == []
-    assert all(t == OUT_OF_SCOPE for _, t in result.sections)
-    assert len(result.sections) == 3
+    assert result.route["intent"] == "unsupported"
+    assert result.tool_calls == [] and result.agents_run == [] and result.llm_calls == 0
+    assert result.sections == [("router", SCOPE_REPLY)]
 
 
 def test_tool_error_is_reported_not_raised(tmp_path):
     bad = tmp_path / "bad.csv"
     bad.write_bytes(b"")
     result = make_pipeline("offline").run("s", "What is the data quality?", str(bad))
-    assert result.agents_run == ["data_scout", "analyst", "report_writer"]
+    assert result.agents_run == ["data_scout"]
     assert "Tool message" in result.text or "failed" in result.text
 
 
@@ -115,15 +122,6 @@ def test_no_ai_wording_in_offline_output(sample_csv, q):
     result = make_pipeline("offline").run("s", q, sample_csv)
     assert not AI_WORDING.search(result.text)
     assert not AI_WORDING.search(OFFLINE_LABEL)
-
-
-def test_in_scope_rules():
-    assert in_scope("how many rows?")
-    assert in_scope("anything about Revenue", ["Revenue"])
-    assert not in_scope("what's the weather in Paris")
-    assert in_scope("Show the totals per product")
-    assert not in_scope("Plan a summer trip for tomorrow")  # 'sum', 'row' inside words
-    assert not in_scope("Wait a minute")  # 'min' inside a word
 
 
 def test_app_shows_offline_label_and_runs_pipeline(monkeypatch):

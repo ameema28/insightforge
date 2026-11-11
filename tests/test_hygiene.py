@@ -19,10 +19,18 @@ from security.guardrails import rate_limiter
 APP = str(Path(__file__).parent.parent / "app.py")
 
 
-def test_chart_failure_does_not_leak_figures(sample_csv):
+def test_chart_failure_does_not_leak_figures(sample_csv, monkeypatch):
     plt.close("all")
-    # a bar chart of a text column fails inside pandas plotting ("no numeric data")
-    out = generate_chart(sample_csv, "Product", "Region", "bar")
+    # a text y column is now refused before any figure is made
+    assert generate_chart(sample_csv, "Product", "Region", "bar").startswith("ERROR")
+    assert plt.get_fignums() == []
+
+    # a failure after the figure exists (here: while saving) still closes it
+    def broken_savefig(*a, **k):
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(plt, "savefig", broken_savefig)
+    out = generate_chart(sample_csv, "Product", "Revenue", "bar")
     assert out.startswith("PROCESSING_ERROR")
     assert plt.get_fignums() == []
     assert generate_chart(sample_csv, "Product", "Revenue", "pie").startswith("ERROR")

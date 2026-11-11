@@ -15,7 +15,7 @@ No language model is involved, and nothing here generates free text.
 from __future__ import annotations
 
 import re
-from typing import Any, Optional
+from typing import Any
 
 from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_response import LlmResponse
@@ -27,18 +27,6 @@ OFFLINE_LABEL = (
 )
 
 CHART_WORDS = ("chart", "graph", "plot", "visualize", "visualise", "histogram", "scatter")
-DATA_WORDS = (
-    "data", "file", "dataset", "table", "quality", "score", "grade", "missing", "null",
-    "duplicate", "row", "column", "schema", "type", "profile", "clean", "summary",
-    "summarize", "summarise", "overview", "report", "executive", "insight", "trend",
-    "total", "sum", "average", "mean", "median", "min", "max", "count", "how many",
-    "revenue", "sales", "amount", "price", "units", "quantity", "product", "region",
-    "customer", "order", "status", "breakdown", "top", "best", "worst", "highest", "lowest",
-) + CHART_WORDS
-OUT_OF_SCOPE = (
-    "Out of scope: offline demo mode only answers questions about the loaded "
-    "file's data (quality, size, totals, breakdowns, charts)."
-)
 
 # --------------------------------------------------------------------------- #
 # Reading the request
@@ -67,18 +55,6 @@ def _tool_results(turn: list[types.Content]) -> dict[str, str]:
                 out[p.function_response.name] = str(resp.get("result", resp))
     return out
 
-
-_DATA_WORD_RE = re.compile(
-    r"\b(?:" + "|".join(re.escape(w) for w in DATA_WORDS) + r")(?:s|es)?\b", re.I
-)
-
-
-def in_scope(question: str, columns: Optional[list[str]] = None) -> bool:
-    """Whole-word match on data vocabulary (so 'summer' doesn't match 'sum')."""
-    if _DATA_WORD_RE.search(question or ""):
-        return True
-    q = (question or "").lower()
-    return any(re.search(rf"\b{re.escape(c.lower())}\b", q) for c in (columns or []))
 
 
 # --------------------------------------------------------------------------- #
@@ -202,8 +178,6 @@ def _agent_replies(turn: list[types.Content]) -> str:
 
 def writer_reply(turn: list[types.Content]) -> str:
     context = _agent_replies(turn)
-    if OUT_OF_SCOPE in context:
-        return OUT_OF_SCOPE
     picks = []
     for label, pattern in [
         ("Data quality score", r"Data quality score:\s*([^\n]+)"),
@@ -246,8 +220,6 @@ class OfflineLlm(BaseLlm):
     def respond(self, llm_request) -> types.Content:
         question, file_path, turn = _current_turn(llm_request)
         results = _tool_results(turn)
-        if not in_scope(question):
-            return _say(OUT_OF_SCOPE)
         if self.role == "data_scout":
             if "data_quality_report" not in results:
                 return _call("data_quality_report", file_path=file_path)

@@ -66,7 +66,7 @@ def test_pipeline_runs_all_three_agents_with_real_tools(sample_csv):
     models = _scripted_models(sample_csv)
     pipe = InsightForgePipeline(models=models)
 
-    result = pipe.run("s1", "Show revenue by product", sample_csv)
+    result = pipe.run("s1", "Write an executive summary of revenue by product", sample_csv)
 
     assert result.agents_run == ["data_scout", "analyst", "report_writer"]
     assert result.tool_calls == [("data_scout", "data_quality_report"), ("analyst", "generate_chart")]

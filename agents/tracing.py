@@ -6,7 +6,11 @@ it writes ONE JSON line to stdout (Cloud Run sends stdout to Cloud Logging):
 
     {"event": "tool", "agent": "data_scout", "tool": "data_quality_report",
      "duration_ms": 41, "status": "ok", "error_type": null,
-     "mode": "offline", "session": "3f2a9c1b7d4e"}
+     "mode": "offline", "session": "3f2a9c1b7d4e", "route": null}
+
+Events: "agent", "model", "tool"; "route" (agent "router", `route` = the
+intent, e.g. "stats"); "verify" (status "verified" / "unverified" /
+"no_figures"; never the numbers or text); "guardrail" (status "blocked").
 
 Only these fields are logged. Never logged: API keys, prompts, model
 responses, tool arguments (file paths), tool results, or data rows. The
@@ -28,7 +32,8 @@ from typing import Any, Optional
 from google.adk.plugins.base_plugin import BasePlugin
 
 LOGGER_NAME = "insightforge.steps"
-STEP_FIELDS = ("event", "agent", "tool", "duration_ms", "status", "error_type", "mode", "session")
+STEP_FIELDS = ("event", "agent", "tool", "duration_ms", "status", "error_type", "mode", "session",
+               "route")
 ERROR_PREFIXES = ("SECURITY_ERROR", "PROCESSING_ERROR", "ERROR")
 
 logger = logging.getLogger(LOGGER_NAME)
@@ -54,11 +59,22 @@ def configure_logging() -> None:
     logging.getLogger("google_adk").setLevel(logging.WARNING)
 
 
+def session_hash(session_id: Optional[str]) -> Optional[str]:
+    if not session_id:
+        return None
+    return hashlib.sha256(session_id.encode()).hexdigest()[:12]
+
+
 def _session_hash(ctx: Any) -> Optional[str]:
     try:
-        return hashlib.sha256(ctx.session.id.encode()).hexdigest()[:12]
+        return session_hash(ctx.session.id)
     except Exception:
         return None
+
+
+def log_step(step: dict) -> None:
+    """Log one step line (fields exactly STEP_FIELDS, missing ones null)."""
+    logger.info("step", extra={"step": {k: step.get(k) for k in STEP_FIELDS}})
 
 
 def _tool_status(result: Any) -> tuple[str, Optional[str]]:
@@ -107,10 +123,22 @@ class TracePlugin(BasePlugin):
             "error_type": error_type,
             "mode": self.mode,
             "session": _session_hash(ctx),
+            "route": None,
         }
         with self._lock:
             self._steps.setdefault(ctx.invocation_id, []).append(step)
         logger.info("step", extra={"step": step})
+
+    def record(self, invocation_id: str, session_id: str, *, event: str, agent: str,
+               status: str = "ok", route: Optional[str] = None,
+               duration_ms: Optional[int] = None, tool: Optional[str] = None) -> None:
+        """A step that isn't an ADK callback (route, verify, guardrail)."""
+        step = {"event": event, "agent": agent, "tool": tool, "duration_ms": duration_ms,
+                "status": status, "error_type": None, "mode": self.mode,
+                "session": session_hash(session_id), "route": route}
+        with self._lock:
+            self._steps.setdefault(invocation_id, []).append(step)
+        log_step(step)
 
     def pop_steps(self, invocation_id: str) -> list[dict]:
         with self._lock:

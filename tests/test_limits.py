@@ -111,15 +111,15 @@ def _scripted_models():
 def test_live_budget_settles_to_actual_calls(sample_csv):
     pipe = InsightForgePipeline(models=_scripted_models(), mode="live")
     result = pipe.run("s", "How many rows?", sample_csv)
-    assert result.llm_calls == 5  # Scout 2 + Analyst 2 + Writer 1
-    assert pipe.budget.used_last_minute() == 5
+    assert result.llm_calls == 4  # stats route: Scout 2 + Analyst 2 (no Writer)
+    assert pipe.budget.used_last_minute() == 4
 
 
 def test_offline_uses_no_global_budget(sample_csv):
     budget = GlobalLlmBudget(per_minute=10, per_day=10)
     pipe = make_pipeline("offline", budget=budget)
     for _ in range(3):
-        assert pipe.run("s", "How many rows?", sample_csv).llm_calls == 5
+        assert pipe.run("s", "How many rows?", sample_csv).llm_calls == 4
     assert budget.used_last_minute() == 0
 
 

@@ -18,6 +18,7 @@ Matching is case-insensitive and on whole words.
 from __future__ import annotations
 
 import re
+from functools import lru_cache
 from typing import Iterable, Optional
 
 import pandas as pd
@@ -145,6 +146,41 @@ def mentioned_columns(question: str, columns: Iterable[str]) -> list[str]:
         if w and f" {w} " in q:
             hits.append((q.index(f" {w} "), col))
     return [c for _, c in sorted(hits)]
+
+
+def column_roles(df: pd.DataFrame) -> dict:
+    """All column roles of a table as plain JSON-able lists/strings."""
+    measures = measure_columns(df)
+    return {
+        "columns": [str(c) for c in df.columns],
+        "value_column": value_column(df),
+        "measures": [str(c) for c in measures],
+        "groups": [str(c) for c in group_columns(df)],
+        "ids": [str(c) for c in id_columns(df)],
+        "flags": [str(c) for c in flag_columns(df)],
+        "dates": [str(c) for c in df.columns if pd.api.types.is_datetime64_any_dtype(df[c])],
+        "region": role_column(df, "region"),
+        "product": role_column(df, "product"),
+        "units": role_column(df, "units"),
+    }
+
+
+@lru_cache(maxsize=32)
+def _file_roles_cached(path: str, mtime: float, size: int) -> dict:
+    from agents.data_loader import load_dataframe
+
+    return column_roles(load_dataframe(path)[0])
+
+
+def file_roles(path: Optional[str]) -> dict:
+    """column_roles() for a file, cached per (path, mtime, size). {} if unreadable."""
+    import os
+
+    try:
+        st = os.stat(path)  # type: ignore[arg-type]
+        return dict(_file_roles_cached(path, st.st_mtime, st.st_size))
+    except Exception:
+        return {}
 
 
 def positive_label(s: pd.Series) -> str:

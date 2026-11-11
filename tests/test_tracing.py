@@ -23,9 +23,11 @@ def test_one_json_line_per_step_with_exact_fields(caplog, sample_csv):
     assert all(tuple(line) == STEP_FIELDS for line in lines)
 
     events = [(s["event"], s["agent"], s["tool"]) for s in lines]
-    # 3 pipeline agents + the SequentialAgent itself, 5 model calls, 2 tool calls.
-    assert sum(e == "agent" for e, _, _ in events) == 4
-    assert sum(e == "model" for e, _, _ in events) == 5
+    # chart route: 1 route step, Scout + Analyst + the flow agent itself,
+    # 4 model calls (2 each), 2 tool calls.
+    assert [s["route"] for s in lines if s["event"] == "route"] == ["chart"]
+    assert sum(e == "agent" for e, _, _ in events) == 3
+    assert sum(e == "model" for e, _, _ in events) == 4
     assert ("tool", "data_scout", "data_quality_report") in events
     assert ("tool", "analyst", "generate_chart") in events
     assert all(s["status"] == "ok" and s["error_type"] is None for s in lines)

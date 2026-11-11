@@ -1,9 +1,14 @@
 """
 InsightForge in-process ADK pipeline.
 
-The Streamlit app runs a fixed ADK SequentialAgent:
+The Streamlit app runs a custom ADK orchestrator agent (agents/flow.py) that
+routes each question with fixed rules and then runs only the agents needed:
 
-    Data Scout  ->  Analyst  ->  Report Writer
+    quality   -> Data Scout
+    stats     -> Data Scout (short) -> Analyst
+    chart     -> Data Scout (short) -> Analyst
+    summary   -> Data Scout -> Analyst -> Report Writer
+    off-topic -> no agent (fixed scope reply)
 
 through an ADK Runner with an in-memory session service, in the same process
 as the UI (no separate server). Every step is a real ADK agent turn; tools run
@@ -26,7 +31,6 @@ from dataclasses import dataclass, field
 from typing import Any, Optional
 
 from google.adk import Runner
-from google.adk.agents import SequentialAgent
 from google.adk.agents.run_config import RunConfig
 from google.adk.plugins.base_plugin import BasePlugin
 from google.adk.sessions import InMemorySessionService
@@ -34,6 +38,7 @@ from google.genai import types
 
 from agents.analyst import build_analyst
 from agents.data_scout import build_data_scout
+from agents.flow import FLOW_NAME, InsightForgeFlow
 from agents.report_writer import build_report_writer
 from agents.settings import (
     global_llm_calls_per_day,
@@ -46,19 +51,20 @@ from security.guardrails import GlobalLlmBudget, injection_guardrail
 
 APP_NAME = "insightforge"
 PIPELINE_AGENTS = ("data_scout", "analyst", "report_writer")
+ROUTER = "router"  # section label for the flow's own scope reply
 IMAGE_PREFIX = "data:image/png;base64,"
 CHART_PLACEHOLDER = "Chart generated and shown to the user. (Image omitted from model context.)"
 
 
-def build_pipeline(models: Optional[dict[str, Any]] = None) -> SequentialAgent:
-    """Build a fresh Scout -> Analyst -> Writer pipeline.
+def build_pipeline(models: Optional[dict[str, Any]] = None) -> InsightForgeFlow:
+    """Build a fresh routed pipeline (Scout, Analyst, Writer as sub-agents).
 
     `models` maps agent name to a model (a model name or an ADK BaseLlm);
     missing entries use the configured Gemini model.
     """
     m = models or {}
-    return SequentialAgent(
-        name="insightforge_pipeline",
+    return InsightForgeFlow(
+        name=FLOW_NAME,
         sub_agents=[
             build_data_scout(m.get("data_scout")),
             build_analyst(m.get("analyst")),
@@ -153,6 +159,8 @@ class PipelineResult:
     # Arguments of each tool call (same order as tool_calls). Kept in memory
     # for the eval scorer; never logged.
     tool_args: list[dict] = field(default_factory=list)
+    # {"intent", "agents", "matched", "v", "ms"} from agents/router.py
+    route: dict = field(default_factory=dict)
 
     @property
     def text(self) -> str:
@@ -266,14 +274,26 @@ class InsightForgePipeline:
         message = types.Content(
             role="user", parts=[types.Part(text=f"{question} (File: {file_path})")]
         )
+        # Per-question state: the flow and tools read these; every key from an
+        # earlier question is reset here so nothing carries over.
+        state = {"question": question, "file_path": file_path, "route": None}
         async for event in self.runner.run_async(
             user_id=session_id,
             session_id=session_id,
             new_message=message,
+            state_delta=state,
             run_config=RunConfig(max_llm_calls=self.max_llm_calls),
         ):
             invocation_ids.add(event.invocation_id)
             author = event.author
+            delta = event.actions.state_delta if event.actions else {}
+            if delta.get("route"):
+                result.route = dict(delta["route"])
+                self.trace.record(event.invocation_id, session_id, event="route",
+                                  agent=ROUTER, route=result.route["intent"],
+                                  duration_ms=result.route.get("ms"))
+            if author == FLOW_NAME:
+                author = ROUTER
             if author in PIPELINE_AGENTS and author not in result.agents_run:
                 result.agents_run.append(author)
             if not event.content or not event.content.parts or event.partial:
@@ -286,5 +306,5 @@ class InsightForgePipeline:
                 elif part.text and not part.thought:
                     texts.append(part.text)
             joined = "".join(texts).strip()
-            if joined and author in PIPELINE_AGENTS:
+            if joined and (author in PIPELINE_AGENTS or author == ROUTER):
                 result.sections.append((author, joined))

@@ -74,7 +74,7 @@ def test_question_without_file_asks_for_one(app):
 
 def test_sample_button_then_question_runs_all_three_agents(app):
     app.button(key="sample_sample_sales.csv").click().run()
-    app.chat_input[0].set_value("Show revenue by product").run()
+    app.chat_input[0].set_value("Write an executive summary of revenue by product").run()
     assert not app.exception
     md = _all_markdown(app)
     for label, said in [("Data Scout", "scout says hi"), ("Analyst", "analyst says hi"),
