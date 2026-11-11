@@ -163,8 +163,29 @@ def analyst_reply(tool: str, report: str, args: dict[str, Any]) -> str:
     return "Statistics (pandas):\n" + "\n".join(keep)
 
 
+_SAID_RE = re.compile(r"^\[(\w+)\] said: ", re.S)
+
+
+def _agent_replies(turn: list[types.Content]) -> str:
+    """Text of the earlier agents' replies only.
+
+    ADK shows other agents' events to this agent as "For context:" text
+    parts. Their tool results arrive there as a Python dict repr
+    ("[analyst] `analyze_csv` tool returned result: {'result': '...\\n...'}"),
+    with escaped newlines; parsing that would leak raw tool text into the
+    summary. Only "[agent] said: ..." parts are used.
+    """
+    out = []
+    for c in turn:
+        for t in _texts(c):
+            m = _SAID_RE.match(t)
+            if m:
+                out.append(t[m.end():])
+    return "\n".join(out)
+
+
 def writer_reply(turn: list[types.Content]) -> str:
-    context = "\n".join(t for c in turn for t in _texts(c))
+    context = _agent_replies(turn)
     if OUT_OF_SCOPE in context:
         return OUT_OF_SCOPE
     picks = []

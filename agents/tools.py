@@ -238,7 +238,7 @@ NUMERIC SUMMARY
 
 DATA QUALITY FLAGS
 ------------------
-{"ALERT: Missing values detected in " + str([k for k,v in missing_counts.items() if v > 0]) if total_missing > 0 else "No missing values detected."}"""
+{"ALERT: Missing values detected in " + ", ".join(str(k) for k, v in missing_counts.items() if v > 0) if total_missing > 0 else "No missing values detected."}"""
 
         return _redact_pii(report.strip())
 
