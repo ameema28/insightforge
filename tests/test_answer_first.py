@@ -100,6 +100,12 @@ def test_summary_has_three_short_sections_and_copies_no_earlier_lines(pipe, mess
     assert not earlier & set(writer.splitlines())
 
 
+def test_clean_file_states_zero_missing_cells(pipe, sample_csv):
+    result = pipe.run("s", "How many missing values are in the file?", sample_csv)
+    assert result.sections[-1][1].startswith("Answer: There are no missing values (0 missing cells).")
+    assert result.answer_check["status"] == "verified"
+
+
 def _top_region(messy_csv):
     df = load_dataframe(messy_csv)[0]
     totals = df.groupby("region")["amount"].sum().sort_values(ascending=False)

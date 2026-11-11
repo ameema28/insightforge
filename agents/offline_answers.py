@@ -187,7 +187,7 @@ def scout_answer(question: str, report: str) -> str:
             elif plain:
                 ans = f"{plain.group(1)} cells are missing."
             else:
-                ans = "There are no missing values."
+                ans = "There are no missing values (0 missing cells)."
     if ans is None:
         ans = f"The data quality score is {p.score}."
     return "\n".join([f"Answer: {ans}", *scout_bullets(p)])
