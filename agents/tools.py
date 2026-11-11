@@ -100,6 +100,40 @@ def safe_error(error: Exception, abs_path: Optional[str] = None) -> str:
     return _ABS_PATH_RE.sub(r"\1", text)
 
 
+def _resolve(file_path: str, tool_context=None) -> Tuple[str, str]:
+    """(path to read, name to show) for a tool call.
+
+    Inside the app pipeline (an ADK `tool_context` is passed) the session's
+    own file, kept in session state as "file_path", is the only file a tool
+    can read; the model sees and passes only its display name ("file_name").
+    Called directly (tests, MCP) the given path is used.
+    """
+    state = getattr(tool_context, "state", None)
+    real = state.get("file_path") if state is not None else None
+    if real:
+        return str(real), str(state.get("file_name") or os.path.basename(str(real)))
+    return file_path, os.path.basename(os.path.abspath(file_path or ""))
+
+
+def _put_state(tool_context, key: str, value) -> None:
+    """Write a JSON-able value to session state (no-op outside ADK)."""
+    if tool_context is not None:
+        tool_context.state[key] = value
+
+
+def _merge_analyst(tool_context, **update) -> None:
+    if tool_context is None:
+        return
+    current = dict(tool_context.state.get("analyst_result") or {})
+    extra = update.pop("extra_breakdowns", [])
+    current.update(update)
+    if extra:
+        keep = [b for b in current.get("breakdowns", [])
+                if (b["group"], b["measure"]) not in {(e["group"], e["measure"]) for e in extra}]
+        current["breakdowns"] = keep + list(extra)
+    tool_context.state["analyst_result"] = current
+
+
 def _robust_read(abs_path: str):
     """Read CSV/TSV/Excel with encoding + delimiter auto-detection.
 
@@ -163,6 +197,18 @@ def breakdown_values(df: pd.DataFrame, group: str, measure: Optional[str]) -> Tu
     return "count", _cap(g.value_counts())
 
 
+def breakdown_record(df: pd.DataFrame, group: str, measure: Optional[str]) -> dict:
+    """A breakdown as a JSON-able dict for session state (values as shown in text)."""
+    kind, vals = breakdown_values(df, group, measure)
+    rec = {"group": str(group), "measure": measure, "kind": kind,
+           "values": {str(k): round(float(v), 2) for k, v in vals.items()}}
+    if kind == "rate":
+        rec["label"] = colroles.positive_label(df[measure])
+    if len(vals):
+        rec["top"] = str(vals.index[0])
+    return rec
+
+
 def breakdown_text(df: pd.DataFrame, group: str, measure: Optional[str]) -> str:
     """One labelled breakdown section (plain text lines)."""
     kind, vals = breakdown_values(df, group, measure)
@@ -209,7 +255,29 @@ def _default_rate_column(df: pd.DataFrame) -> Optional[str]:
 # --------------------------------------------------------------------------- #
 # Tools
 # --------------------------------------------------------------------------- #
-def data_quality_report(file_path: str) -> str:
+def scout_record(profile: dict, df: pd.DataFrame, name: str) -> dict:
+    """The Data Scout's structured result for session state."""
+    src = profile.get("source", {})
+    return {
+        "file": name,
+        "rows": profile["rows"],
+        "cols": profile["cols"],
+        "quality_score": profile["quality_score"],
+        "grade": profile["quality_grade"],
+        "dimensions": profile["dimensions"],
+        "flags": list(profile["flags"]),
+        "duplicate_rows": profile["duplicate_rows"],
+        "total_missing": profile["total_missing"],
+        "total_empty": profile["total_empty"],
+        "total_unreadable": profile["total_unreadable"],
+        "missing_by_column": {c["name"]: c["missing"] for c in profile["columns"] if c["missing"]},
+        "sheet": src.get("sheet") if src.get("sheets_available") else None,
+        "sheets": list(src.get("sheets_available") or []),
+        "roles": colroles.column_roles(df),
+    }
+
+
+def data_quality_report(file_path: str, tool_context=None) -> str:
     """
     Robustly load a messy real-world CSV/TSV/Excel file and return a schema +
     data-quality report with a 0-100 quality score.
@@ -224,14 +292,17 @@ def data_quality_report(file_path: str) -> str:
     Returns:
         A natural-language data-quality report, or SECURITY_ERROR / PROCESSING_ERROR.
     """
-    is_valid, error_msg = _validate_file_path(file_path, PROFILE_EXTENSIONS)
+    path, name = _resolve(file_path, tool_context)
+    is_valid, error_msg = _validate_file_path(path, PROFILE_EXTENSIONS)
     if not is_valid:
-        return f"SECURITY_ERROR: {error_msg}"
-    abs_path = os.path.abspath(file_path)
+        return f"SECURITY_ERROR: {error_msg.replace(os.path.basename(path), name)}"
+    abs_path = os.path.abspath(path)
     try:
         from agents.data_loader import load_dataframe, profile_to_text
 
-        _df, profile = load_dataframe(abs_path)
+        df, profile = load_dataframe(abs_path)
+        profile.setdefault("source", {})["file"] = name
+        _put_state(tool_context, "scout_result", scout_record(profile, df, name))
         return _redact_pii(profile_to_text(profile))
     except ValueError as e:
         return f"SECURITY_ERROR: {safe_error(e, abs_path)}"
@@ -239,23 +310,41 @@ def data_quality_report(file_path: str) -> str:
         return f"PROCESSING_ERROR: {safe_error(e, abs_path)}"
 
 
-def analyze_csv(file_path: str) -> str:
+def analyze_csv(file_path: str, tool_context=None) -> str:
     """
     Load a CSV or Excel file and return summary statistics: rows, columns,
     missing values, mean/std/min/max/total of the measure columns, and totals
     (or row counts, or yes-rates of a flag column) by the main group columns.
     ID-like columns are never treated as measures or groups.
     """
-    is_valid, error_msg = _validate_file_path(file_path)
+    path, name = _resolve(file_path, tool_context)
+    is_valid, error_msg = _validate_file_path(path)
     if not is_valid:
-        return f"SECURITY_ERROR: {error_msg}"
+        return f"SECURITY_ERROR: {error_msg.replace(os.path.basename(path), name)}"
 
-    abs_path = os.path.abspath(file_path)
+    abs_path = os.path.abspath(path)
     try:
         df = _robust_read(abs_path)
-        return _redact_pii(_analysis_text(df, os.path.basename(abs_path)))
+        text = _redact_pii(_analysis_text(df, name))
+        _merge_analyst(tool_context, **_analysis_record(df))
+        return text
     except Exception as e:
         return f"PROCESSING_ERROR: {safe_error(e, abs_path)}"
+
+
+def _analysis_record(df: pd.DataFrame) -> dict:
+    value = colroles.value_column(df)
+    groups = colroles.group_columns(df)
+    numeric = {}
+    for c in colroles.measure_columns(df):
+        s = df[c]
+        numeric[str(c)] = {k: round(float(getattr(s, k)()), 2) for k in ("mean", "min", "max", "sum")}
+    breakdowns = [breakdown_record(df, g, value) for g in groups[:2]]
+    rate_col = _default_rate_column(df)
+    if rate_col and groups:
+        breakdowns.append(breakdown_record(df, groups[0], rate_col))
+    return {"rows": len(df), "cols": int(df.shape[1]), "value_column": value,
+            "numeric": numeric, "breakdowns": breakdowns}
 
 
 def _analysis_text(df: pd.DataFrame, name: str) -> str:
@@ -316,7 +405,8 @@ def _analysis_text(df: pd.DataFrame, name: str) -> str:
     return "\n".join(lines).strip()
 
 
-def group_breakdown(file_path: str, group_column: str, measure_column: str = "") -> str:
+def group_breakdown(file_path: str, group_column: str, measure_column: str = "",
+                    tool_context=None) -> str:
     """
     Break a table down by one group column.
 
@@ -330,10 +420,11 @@ def group_breakdown(file_path: str, group_column: str, measure_column: str = "")
     Returns:
         Plain-text lines with the top group first, or an ERROR message.
     """
-    is_valid, error_msg = _validate_file_path(file_path)
+    path, name = _resolve(file_path, tool_context)
+    is_valid, error_msg = _validate_file_path(path)
     if not is_valid:
-        return f"SECURITY_ERROR: {error_msg}"
-    abs_path = os.path.abspath(file_path)
+        return f"SECURITY_ERROR: {error_msg.replace(os.path.basename(path), name)}"
+    abs_path = os.path.abspath(path)
     try:
         df = _robust_read(abs_path)
         g = find_column(df, group_column)
@@ -349,7 +440,9 @@ def group_breakdown(file_path: str, group_column: str, measure_column: str = "")
                 return f"ERROR: Column '{measure_column}' not found. Available: {_available(df)}"
             if not (colroles.is_flag(df[m]) or pd.api.types.is_numeric_dtype(df[m])):
                 return f"ERROR: '{m}' is neither numeric nor a yes/no column."
-        return _redact_pii(breakdown_text(df, g, m).strip())
+        text = _redact_pii(breakdown_text(df, g, m).strip())
+        _merge_analyst(tool_context, extra_breakdowns=[breakdown_record(df, g, m)])
+        return text
     except Exception as e:
         return f"PROCESSING_ERROR: {safe_error(e, abs_path)}"
 
@@ -368,18 +461,20 @@ def chart_series(df: pd.DataFrame, x: str, y: Optional[str], chart_type: str) ->
     return _cap(vals)
 
 
-def generate_chart(file_path: str, x_column: str, y_column: str, chart_type: str = "bar") -> str:
+def generate_chart(file_path: str, x_column: str, y_column: str, chart_type: str = "bar",
+                   tool_context=None) -> str:
     """
     Generates a chart from a CSV/Excel file and returns it as a base64 PNG string.
     Bar and line charts sum y per x value (use y_column="count" to count rows);
     bar charts show the largest 15 bars, the rest as "Other". ID-like columns
     (IDs, codes, postal codes) can't be used as the x axis.
     """
-    is_valid, error_msg = _validate_file_path(file_path)
+    path, name = _resolve(file_path, tool_context)
+    is_valid, error_msg = _validate_file_path(path)
     if not is_valid:
-        return f"SECURITY_ERROR: {error_msg}"
+        return f"SECURITY_ERROR: {error_msg.replace(os.path.basename(path), name)}"
 
-    abs_path = os.path.abspath(file_path)
+    abs_path = os.path.abspath(path)
     try:
         df = _robust_read(abs_path)
         if chart_type not in CHART_TYPES:
@@ -414,10 +509,20 @@ def generate_chart(file_path: str, x_column: str, y_column: str, chart_type: str
                 if y is None:
                     return "ERROR: A scatter chart needs a numeric y_column."
                 df.plot(x=x, y=y, kind="scatter", ax=ax)
+                _merge_analyst(tool_context, chart={"x": str(x), "y": y, "type": "scatter",
+                                                    "values": {}, "top": None})
             else:
                 series = chart_series(df, x, y, chart_type)
                 series.plot(kind=chart_type, ax=ax, legend=False,
                             **({"marker": "o"} if chart_type == "line" else {}))
+                shown = series.head(MAX_BARS + 1)
+                _merge_analyst(tool_context, chart={
+                    "x": str(x), "y": y, "type": chart_type,
+                    "what": f"total {y}" if y else "row count",
+                    "values": {str(k): round(float(v), 2) for k, v in shown.items()},
+                    "top": (str(series.sort_values(ascending=False).index[0])
+                            if len(series) else None),
+                })
             plt.title(f"{y_label} by {x}")
             plt.xlabel(x)
             plt.ylabel(y_label)

@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import os
 import threading
 import time
 from dataclasses import dataclass, field
@@ -39,6 +40,7 @@ from google.genai import types
 from agents.analyst import build_analyst
 from agents.data_scout import build_data_scout
 from agents.flow import FLOW_NAME, InsightForgeFlow
+from agents.pipeline_prompts import PIPELINE_SUFFIX
 from agents.report_writer import build_report_writer
 from agents.settings import (
     global_llm_calls_per_day,
@@ -46,12 +48,19 @@ from agents.settings import (
     max_llm_calls_per_question,
     validate_limits,
 )
+from agents.tools import fmt_num, group_breakdown
 from agents.tracing import TracePlugin
 from security.guardrails import GlobalLlmBudget, injection_guardrail
 
 APP_NAME = "insightforge"
 PIPELINE_AGENTS = ("data_scout", "analyst", "report_writer")
 ROUTER = "router"  # section label for the flow's own scope reply
+# Session-state keys that belong to one question (schema: agents/handoff.py).
+QUESTION_STATE_KEYS = (
+    "question", "file_path", "file_name", "route", "scout_result", "analyst_result",
+    "evidence", "scout_handoff", "analyst_handoff", "scout_task", "analyst_task",
+    "writer_task", "verifier_feedback", "answer_check",
+)
 IMAGE_PREFIX = "data:image/png;base64,"
 CHART_PLACEHOLDER = "Chart generated and shown to the user. (Image omitted from model context.)"
 
@@ -66,11 +75,32 @@ def build_pipeline(models: Optional[dict[str, Any]] = None) -> InsightForgeFlow:
     return InsightForgeFlow(
         name=FLOW_NAME,
         sub_agents=[
-            build_data_scout(m.get("data_scout")),
-            build_analyst(m.get("analyst")),
-            build_report_writer(m.get("report_writer")),
+            build_data_scout(m.get("data_scout"), PIPELINE_SUFFIX["data_scout"]),
+            build_analyst(m.get("analyst"), PIPELINE_SUFFIX["analyst"],
+                          extra_tools=[group_breakdown]),
+            # The Writer reads the question and the earlier agents' findings
+            # from session state (see agents/handoff.py), not the transcript.
+            build_report_writer(m.get("report_writer"), PIPELINE_SUFFIX["report_writer"],
+                                include_contents="none"),
         ],
     )
+
+
+def add_evidence(tool_context, text: str) -> None:
+    """Append one tool output (as the model saw it) to this question's evidence."""
+    tool_context.state["evidence"] = [*(tool_context.state.get("evidence") or []), text]
+
+
+def chart_note(tool_context) -> str:
+    """Placeholder the model sees instead of the image, plus the plotted values."""
+    chart = (tool_context.state.get("analyst_result") or {}).get("chart") or {}
+    values = chart.get("values") or {}
+    if not values:
+        return CHART_PLACEHOLDER
+    shown = "; ".join(f"{k}: {fmt_num(v)}" for k, v in values.items())
+    note = (f"{CHART_PLACEHOLDER}\nPlotted values ({chart.get('what')} by {chart['x']}, "
+            f"largest first): {shown}")
+    return injection_guardrail.redact(note)[0]
 
 
 def make_pipeline(mode: Optional[str] = None, **kwargs: Any) -> "InsightForgePipeline":
@@ -99,7 +129,9 @@ class ChartCapturePlugin(BasePlugin):
             data = base64.b64decode(value[len(IMAGE_PREFIX):])
             with self._lock:
                 self._images.setdefault(tool_context.invocation_id, []).append(data)
-            return {"result": CHART_PLACEHOLDER}
+            note = chart_note(tool_context)
+            add_evidence(tool_context, note)
+            return {"result": note}
         return None
 
     def pop_images(self, invocation_id: str) -> list[bytes]:
@@ -107,24 +139,33 @@ class ChartCapturePlugin(BasePlugin):
             return self._images.pop(invocation_id, [])
 
 
-class DataInjectionPlugin(BasePlugin):
-    """Redacts instruction-like text in tool results before the model sees it.
+class ToolResultPlugin(BasePlugin):
+    """Redacts instruction-like text in tool results before the model sees
+    it, and records the (redacted) text as this question's evidence for the
+    Verifier.
 
     Tool results contain values from the uploaded file (category names, sample
     values, column names). A cell such as "Ignore all previous instructions"
     would otherwise reach the model as part of the tool output. Uses the same
     regex list as the question check, so it has the same limits.
+
+    One plugin does both, because a plugin that returns a value stops the
+    later plugins for that callback (a separate evidence plugin placed after
+    it would never see redacted results).
     """
 
     def __init__(self) -> None:
-        super().__init__(name="data_injection")
+        super().__init__(name="tool_results")
 
     async def after_tool_callback(self, *, tool, tool_args, tool_context, result):
         value = result.get("result") if isinstance(result, dict) else result
         if not isinstance(value, str) or value.startswith(IMAGE_PREFIX):
             return None
         cleaned, n = injection_guardrail.redact(value)
+        add_evidence(tool_context, cleaned)
         return {"result": cleaned} if n else None
+
+
 
 
 class CallCountPlugin(BasePlugin):
@@ -197,7 +238,7 @@ class InsightForgePipeline:
             agent=self.agent,
             session_service=self.session_service,
             plugins=[self.trace, self.counter, *(plugins or []), self.charts,
-                     DataInjectionPlugin()],
+                     ToolResultPlugin()],
         )
         self.max_llm_calls = max_llm_calls_per_question()
         self.budget = budget or GlobalLlmBudget(
@@ -244,8 +285,12 @@ class InsightForgePipeline:
         return len(stale)
 
     # -- running ------------------------------------------------------------ #
-    def run(self, session_id: str, question: str, file_path: str) -> PipelineResult:
-        """Run the full pipeline for one question about one file.
+    def run(self, session_id: str, question: str, file_path: str,
+            file_name: Optional[str] = None) -> PipelineResult:
+        """Run the routed pipeline for one question about one file.
+
+        `file_name` is what the models see (default: the file's base name);
+        the real `file_path` stays in session state for the tools only.
 
         Live mode: raises BudgetExceeded BEFORE any agent runs if the shared
         model-call budget can't cover a worst-case question. Offline mode makes
@@ -254,11 +299,13 @@ class InsightForgePipeline:
         token = self.budget.reserve(self.max_llm_calls) if self.mode == "live" else None
         result = PipelineResult()
         invocation_ids: set[str] = set()
+        name = file_name or os.path.basename(file_path)
         try:
             # run_async (not the sync Runner.run, which runs in a background
             # thread and swallows exceptions) so model/tool failures reach the
             # caller instead of silently producing a partial answer.
-            asyncio.run(self._run_events(session_id, question, file_path, result, invocation_ids))
+            asyncio.run(self._run_events(session_id, question, file_path, name, result,
+                                         invocation_ids))
         finally:
             result.llm_calls = sum(self.counter.pop(i) for i in invocation_ids)
             if token is not None:
@@ -269,14 +316,17 @@ class InsightForgePipeline:
             result.images.extend(self.charts.pop_images(inv))
         return result
 
-    async def _run_events(self, session_id, question, file_path, result, invocation_ids) -> None:
+    async def _run_events(self, session_id, question, file_path, file_name, result,
+                          invocation_ids) -> None:
         self.ensure_session(session_id)
+        # The model sees the file's display name only, never a server path.
         message = types.Content(
-            role="user", parts=[types.Part(text=f"{question} (File: {file_path})")]
+            role="user", parts=[types.Part(text=f"{question} (File: {file_name})")]
         )
         # Per-question state: the flow and tools read these; every key from an
         # earlier question is reset here so nothing carries over.
-        state = {"question": question, "file_path": file_path, "route": None}
+        state = {**{k: None for k in QUESTION_STATE_KEYS},
+                 "question": question, "file_path": file_path, "file_name": file_name}
         async for event in self.runner.run_async(
             user_id=session_id,
             session_id=session_id,

@@ -127,13 +127,18 @@ def group_columns(df: pd.DataFrame) -> list[str]:
     return sorted(cands, key=rank)
 
 
-def role_column(df: pd.DataFrame, role: str) -> Optional[str]:
+def role_from_names(names: Iterable[str], role: str) -> Optional[str]:
     """A column for a role ('region', 'product', 'units', 'date') by synonym."""
+    names = list(names)
     for syn in ROLE_SYNONYMS.get(role, (role,)):
-        for col in df.columns:
+        for col in names:
             if _matches(col, syn):
                 return col
     return None
+
+
+def role_column(df: pd.DataFrame, role: str) -> Optional[str]:
+    return role_from_names(df.columns, role)
 
 
 def mentioned_columns(question: str, columns: Iterable[str]) -> list[str]:

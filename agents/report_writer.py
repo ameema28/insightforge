@@ -32,13 +32,14 @@ RULES:
 """
 
 
-def build_report_writer(model=None) -> Agent:
+def build_report_writer(model=None, extra_instruction: str = "", extra_tools=(), **agent_kwargs) -> Agent:
     """Return a new Report Writer agent (a fresh instance with no parent)."""
     return Agent(
         name="report_writer",
         model=model or get_gemini_model(),
-        instruction=INSTRUCTION,
-        tools=[],
+        instruction=INSTRUCTION + extra_instruction,
+        tools=[*extra_tools],
+        **agent_kwargs,
     )
 
 

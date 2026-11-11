@@ -132,6 +132,7 @@ def initialize_session() -> None:
         "messages": [],
         "file_path": None,
         "file_label": None,
+        "file_name": None,
         "queued_prompt": None,
         "last_trace": None,
         "upload_id": None,
@@ -142,9 +143,11 @@ def initialize_session() -> None:
             st.session_state[key] = value
 
 
-def use_file(path: str, label: str) -> None:
+def use_file(path: str, label: str, name: str) -> None:
+    """`name` is what the models see; the server path stays in session state."""
     st.session_state.file_path = path
     st.session_state.file_label = label
+    st.session_state.file_name = name
 
 
 def render_sidebar() -> None:
@@ -169,14 +172,14 @@ def render_sidebar() -> None:
                 st.session_state.upload_error = str(e)
             else:
                 st.session_state.upload_error = None
-                use_file(path, uploaded.name)
+                use_file(path, uploaded.name, uploaded.name)
         if st.session_state.upload_error:
             st.error(st.session_state.upload_error)
 
         st.caption("No file? Use bundled sample data:")
         for label, name in SAMPLE_FILES.items():
             if st.button(f"📄 {label}", key=f"sample_{name}"):
-                use_file(str(project_root / name), f"{label} ({name})")
+                use_file(str(project_root / name), f"{label} ({name})", name)
                 st.rerun()
 
         st.markdown("---")
@@ -281,7 +284,7 @@ def render_example_prompts() -> None:
         cols = st.columns(len(SAMPLE_FILES))
         for col, (label, name) in zip(cols, SAMPLE_FILES.items()):
             if col.button(f"📄 {label}", key=f"main_sample_{name}"):
-                use_file(str(project_root / name), f"{label} ({name})")
+                use_file(str(project_root / name), f"{label} ({name})", name)
                 st.rerun()
         return
     st.caption("Try one of these:")
@@ -380,11 +383,11 @@ def process_prompt(prompt: str) -> None:
     with st.spinner("Running Data Scout → Analyst → Report Writer..."):
         try:
             try:
-                result = pipeline.run(sid, prompt, fp)
+                result = pipeline.run(sid, prompt, fp, st.session_state.file_name)
             except BudgetExceeded as e:
                 # Live budget used up: answer this question offline, labelled.
                 note = fallback_note(e)
-                result = get_offline_pipeline().run(sid, prompt, fp)
+                result = get_offline_pipeline().run(sid, prompt, fp, st.session_state.file_name)
         except Exception as e:
             add_assistant(f"Error: the pipeline failed ({type(e).__name__}).")
             return

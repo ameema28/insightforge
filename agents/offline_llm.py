@@ -21,6 +21,8 @@ from google.adk.models.base_llm import BaseLlm
 from google.adk.models.llm_response import LlmResponse
 from google.genai import types
 
+from agents.handoff import roles_from_handoff
+
 OFFLINE_LABEL = (
     "Offline demo mode: no language model is used. Each pipeline step runs "
     "fixed rules and text templates over pandas computations."
@@ -72,21 +74,26 @@ def chart_type_for(question: str) -> str:
 
 
 def choose_chart_columns(question: str, file_path: str) -> tuple[str, str]:
+    """(x, y) for a chart on a file (reads the file once for its column roles)."""
+    from agents.columns import file_roles
+
+    return chart_columns_from_roles(question, file_roles(file_path))
+
+
+def chart_columns_from_roles(question: str, roles: dict) -> tuple[str, str]:
     """(x, y) for a chart, by fixed rules (see agents/columns.py).
 
-    y: a measure named in the question, else the value column (revenue,
-    sales, amount, ... synonyms), else "count". x: a non-ID column named in
-    the question, else a role word (region, product, date), else the best
-    group column. ID-like columns are never chosen.
+    y: a measure named in the question, else the units column if the question
+    says units/quantity, else the value column (revenue, sales, amount, ...
+    synonyms), else "count". x: a non-ID column named in the question, else a
+    role word (region, product, date), else a date column for line charts,
+    else the best group column. ID-like columns are never chosen.
     """
-    import pandas as pd
-
     from agents import columns as cr
-    from agents.data_loader import load_dataframe
 
-    df, _ = load_dataframe(file_path)
-    measures = cr.measure_columns(df)
-    mentioned = cr.mentioned_columns(question, df.columns)
+    cols = list(roles.get("columns") or [])
+    measures = list(roles.get("measures") or [])
+    mentioned = cr.mentioned_columns(question, cols)
     qw = set(cr.words(question))
     kind = chart_type_for(question)
 
@@ -97,23 +104,25 @@ def choose_chart_columns(question: str, file_path: str) -> tuple[str, str]:
 
     y = next((c for c in mentioned if c in measures), None)
     if y is None and qw & set(cr.ROLE_SYNONYMS["units"]):
-        y = cr.role_column(df, "units")
+        y = cr.role_from_names(measures, "units")
     if y is None:
-        y = cr.value_column(df) or "count"
+        y = roles.get("value_column") or "count"
 
-    usable = [c for c in df.columns if not cr.is_id_like(df, c) and c not in measures and c != y]
-    x = next((c for c in mentioned if c in usable), None)
+    ids = set(roles.get("ids") or [])
+    usable = [c for c in cols if c not in ids and c not in measures and c != y]
+    groups_named = [c for c in mentioned if c in (roles.get("groups") or [])]
+    x = next((c for c in groups_named + mentioned if c in usable), None)
     if x is None:
         for role in ("region", "product", "date"):
-            col = cr.role_column(df, role)
-            if col in usable and qw & set(cr.ROLE_SYNONYMS[role]):
+            col = cr.role_from_names(usable, role)
+            if col and qw & set(cr.ROLE_SYNONYMS[role]):
                 x = col
                 break
     if x is None and kind == "line":
-        x = next((c for c in usable if pd.api.types.is_datetime64_any_dtype(df[c])), None)
+        x = next((c for c in usable if c in (roles.get("dates") or [])), None)
     if x is None:
-        groups = cr.group_columns(df)
-        x = groups[0] if groups else (usable[0] if usable else df.columns[0])
+        groups = [g for g in roles.get("groups") or [] if g in usable]
+        x = groups[0] if groups else (usable[0] if usable else (cols[0] if cols else ""))
     return x, y
 
 
@@ -176,8 +185,20 @@ def _agent_replies(turn: list[types.Content]) -> str:
     return "\n".join(out)
 
 
-def writer_reply(turn: list[types.Content]) -> str:
-    context = _agent_replies(turn)
+def system_text(llm_request) -> str:
+    """The rendered instruction (static prompt + pipeline suffix with state)."""
+    si = getattr(llm_request.config, "system_instruction", None) if llm_request.config else None
+    if si is None:
+        return ""
+    if isinstance(si, str):
+        return si
+    parts = getattr(si, "parts", None) or []
+    return "".join(getattr(p, "text", "") or "" for p in parts)
+
+
+def writer_reply(turn: list[types.Content], handoffs: str = "") -> str:
+    """Template summary from the session-state handoffs (and earlier replies)."""
+    context = handoffs + "\n" + _agent_replies(turn)
     picks = []
     for label, pattern in [
         ("Data quality score", r"Data quality score:\s*([^\n]+)"),
@@ -227,10 +248,10 @@ class OfflineLlm(BaseLlm):
         if self.role == "analyst":
             if any(w in question.lower() for w in CHART_WORDS):
                 if "generate_chart" not in results:
-                    try:
-                        x, y = choose_chart_columns(question, file_path)
-                    except Exception as e:  # unreadable file: report, don't crash
-                        return _say(f"The chart step failed: {type(e).__name__}.")
+                    roles = roles_from_handoff(system_text(llm_request))
+                    if not roles["columns"]:
+                        return _say("The chart step failed: the Data Scout found no columns.")
+                    x, y = chart_columns_from_roles(question, roles)
                     return _call("generate_chart", file_path=file_path, x_column=x,
                                  y_column=y, chart_type=chart_type_for(question))
                 args = _last_call_args(llm_request, "generate_chart")
@@ -239,7 +260,7 @@ class OfflineLlm(BaseLlm):
                 return _call("analyze_csv", file_path=file_path)
             return _say(analyst_reply("analyze_csv", results["analyze_csv"], {}))
         if self.role == "report_writer":
-            return _say(writer_reply(turn))
+            return _say(writer_reply(turn, system_text(llm_request)))
         return _say(f"Unknown offline role: {self.role}")
 
     async def generate_content_async(self, llm_request, stream: bool = False):

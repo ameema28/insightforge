@@ -37,13 +37,14 @@ RULES:
 """
 
 
-def build_data_scout(model=None) -> Agent:
+def build_data_scout(model=None, extra_instruction: str = "", extra_tools=(), **agent_kwargs) -> Agent:
     """Return a new Data Scout agent (a fresh instance with no parent)."""
     return Agent(
         name="data_scout",
         model=model or get_gemini_model(),
-        instruction=INSTRUCTION,
-        tools=[data_quality_report, analyze_csv],
+        instruction=INSTRUCTION + extra_instruction,
+        tools=[data_quality_report, analyze_csv, *extra_tools],
+        **agent_kwargs,
     )
 
 

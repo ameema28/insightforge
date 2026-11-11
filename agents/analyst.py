@@ -33,13 +33,14 @@ CRITICAL RULES:
 """
 
 
-def build_analyst(model=None) -> Agent:
+def build_analyst(model=None, extra_instruction: str = "", extra_tools=(), **agent_kwargs) -> Agent:
     """Return a new Analyst agent (a fresh instance with no parent)."""
     return Agent(
         name="analyst",
         model=model or get_gemini_model(),
-        instruction=INSTRUCTION,
-        tools=[analyze_csv, generate_chart],
+        instruction=INSTRUCTION + extra_instruction,
+        tools=[analyze_csv, generate_chart, *extra_tools],
+        **agent_kwargs,
     )
 
 

@@ -7,6 +7,9 @@ For each question it:
 2. runs only the agents that route needs, in order, through ADK
    (`sub_agent.run_async(ctx)`, the same mechanism ADK's own SequentialAgent
    uses). An unsupported question gets a fixed scope reply and no agent runs.
+3. after each agent, writes a text handoff of its structured result to
+   session state (agents/handoff.py), which the next agents read through
+   their instruction suffix instead of re-profiling the file.
 
 The LLM-routed Orchestrator in agents/orchestrator.py (used by `adk web` /
 `adk run`) is a separate, unchanged agent tree.
@@ -24,6 +27,7 @@ from google.adk.utils.context_utils import Aclosing
 from google.genai import types
 
 from agents.columns import file_roles
+from agents.handoff import analyst_handoff, scout_handoff
 from agents.router import SCOPE_REPLY, Route, route_question
 
 FLOW_NAME = "insightforge_pipeline"
@@ -65,6 +69,14 @@ class InsightForgeFlow(BaseAgent):
         roles = file_roles(ctx.session.state.get("file_path"))
         return route_question(question_of(ctx), roles.get("columns", []), roles)
 
+    async def run_agent(self, ctx: InvocationContext, name: str, seen: dict):
+        """Run one sub-agent; collect the state changes its events carry."""
+        async with Aclosing(self.agent(name).run_async(ctx)) as agen:
+            async for event in agen:
+                if event.actions and event.actions.state_delta:
+                    seen.update(event.actions.state_delta)
+                yield event
+
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
         started = time.perf_counter()
         route = self.route(ctx)
@@ -74,7 +86,22 @@ class InsightForgeFlow(BaseAgent):
         if not route.agents:
             yield say(self.name, ctx.invocation_id, SCOPE_REPLY)
             return
+        seen: dict = {}
         for name in route.agents:
-            async with Aclosing(self.agent(name).run_async(ctx)) as agen:
-                async for event in agen:
-                    yield event
+            async for event in self.run_agent(ctx, name, seen):
+                yield event
+            handoff = self.handoff_after(name, seen, ctx)
+            if handoff:
+                yield state_event(self.name, ctx.invocation_id, handoff)
+
+    @staticmethod
+    def handoff_after(name: str, seen: dict, ctx: InvocationContext) -> dict:
+        """State for the next agent: a text rendering of this agent's result."""
+        def get(key):
+            return seen.get(key, ctx.session.state.get(key))
+
+        if name == "data_scout":
+            return {"scout_handoff": scout_handoff(get("scout_result"))}
+        if name == "analyst":
+            return {"analyst_handoff": analyst_handoff(get("analyst_result"))}
+        return {}
