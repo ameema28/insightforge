@@ -81,10 +81,11 @@ def test_sample_button_then_question_runs_all_three_agents(app):
                         ("Report Writer", "writer says hi")]:
         assert label in md and said in md
     assert len(app.get("imgs")) == 1
-    trace = "\n".join(c.value for c in app.code)
-    assert "Data Scout · tool data_quality_report ·" in trace
-    assert "Analyst · tool generate_chart ·" in trace
-    assert "Report Writer · model ·" in trace
+    # per-agent steps, tool timings and model-call counts in "How this was worked out"
+    assert "**Data Scout** · 2 model calls ·" in md
+    assert "tool `data_quality_report` ·" in md and "tool `generate_chart` ·" in md
+    assert "**Report Writer** · 1 model call ·" in md
+    assert "Model calls for this question: 5." in md
 
 
 def test_dollar_amounts_escaped_and_chart_placeholder_hidden(monkeypatch):
@@ -95,9 +96,10 @@ def test_dollar_amounts_escaped_and_chart_placeholder_hidden(monkeypatch):
     at = AppTest.from_file(APP, default_timeout=60).run()
     at.button(key="sample_sample_sales.csv").click().run()
     at.chat_input[0].set_value("Show revenue by region").run()
-    answer = at.session_state["messages"][-1]["content"]
-    assert r"East had \$1,200 and West \$3,400." in answer
-    assert pipeline_mod.CHART_PLACEHOLDER not in answer
+    msg = at.session_state["messages"][-1]
+    assert r"East had \$1,200 and West \$3,400." in msg["content"]  # markdown export
+    assert "East had &#36;1,200 and West &#36;3,400." in msg["card"]["html"]  # HTML card
+    assert pipeline_mod.CHART_PLACEHOLDER not in msg["content"] + msg["card"]["html"]
     st.cache_resource.clear()
 
 

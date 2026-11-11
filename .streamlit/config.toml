@@ -1,0 +1,10 @@
+# InsightForge UI theme. Dark is the default (it matches the hero banner);
+# visitors can still switch to light in the app menu, and every custom
+# element in ui_helpers.CSS uses translucent colours so both stay readable.
+[theme]
+base = "dark"
+primaryColor = "#2c8cba"
+backgroundColor = "#0e1419"
+secondaryBackgroundColor = "#17212b"
+textColor = "#e6edf3"
+font = "sans serif"

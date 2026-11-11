@@ -167,7 +167,9 @@ def test_fresh_app_offline_answers_three_questions_in_a_row(monkeypatch):
               "Show amount by product as a bar chart", "How many rows?"):
         md = _ask(at, q)
     assert md.count("**Data Scout**") == 3
-    assert "busy" not in md and "model calls" not in md
+    # no "busy" refusal ("shared limit of N model calls per minute") for any of them
+    assert "busy" not in md and "model calls per minute" not in md
+    assert md.count("**Answer:**") == 0 and md.count('class="if-card"') == 3
     assert len(at.get("imgs")) == 1
     # the per-session limit (3/min) still applies, with a plain message
     md = _ask(at, "How many columns?")
@@ -211,12 +213,12 @@ def test_app_live_budget_spent_falls_back_to_offline(monkeypatch, per_min, per_d
 
     _ask(at, "How many rows?")
     first = _last_answer(at)
-    assert "scout" in first and "offline demo mode" not in first  # live (scripted)
+    assert "analyst" in first and "offline demo mode" not in first  # live (scripted)
 
     _ask(at, "How many columns?")
     second = _last_answer(at)
     assert f"shared {which} limit has been reached" in second
     assert "**offline demo mode**" in second
-    assert "Answer: The file has 5 columns." in second  # offline answer-first reply
+    assert "**Answer:** The file has 5 columns." in second  # offline answer-first reply
     assert "busy right now" not in second and "Please try again" not in second
     st.cache_resource.clear()
