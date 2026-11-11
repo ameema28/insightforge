@@ -17,7 +17,7 @@ from agents.tools import fmt_num
 from eval.fixture_data import materialize
 from tests.conftest import ScriptedLlm, fn_call, text
 
-APPROVED_TASK_SHA256 = "609bf9dafc948a48eee71c1bf341b102d3d2dc94d6088b8f538a0d850fd4a61b"
+APPROVED_TASK_SHA256 = "e67dddaf36f87f717b596745a13ef84ef7d6006e6158e0dd1843c167db3da65b"
 
 QUESTIONS = [
     "What is the data quality of this file?",
@@ -95,7 +95,8 @@ def test_summary_has_three_short_sections_and_copies_no_earlier_lines(pipe, mess
     for head in ("**Key findings**", "**Risks**", "**Recommendations**"):
         assert head in writer
         block = writer.split(head, 1)[1].split("**", 1)[0]
-        assert 1 <= len(re.findall(r"^- ", block, re.M)) <= 3
+        limit = 4 if head == "**Risks**" else 3  # C4: up to 4 risks
+        assert 1 <= len(re.findall(r"^- ", block, re.M)) <= limit
     earlier = {line for k in ("data_scout", "analyst") for line in sections[k].splitlines()
                if line.startswith("- ")}
     assert not earlier & set(writer.splitlines())

@@ -91,8 +91,10 @@ TASKS = {
     "writer_summary": (
         "You are the final step. Start with one line 'Answer: ...' giving the main takeaway "
         "in one sentence. Then three headings: Key findings (at most 3 bullets), Risks (at "
-        "most 4 bullets), Recommendations (at most 3 bullets). Each recommendation must "
-        "address one listed risk or finding and name it. Use only figures that appear in the "
+        "most 4 bullets), Recommendations (at most 3 bullets). If the findings include a "
+        "Yes/No rate breakdown, its highest rate is the first key finding and the headline. "
+        "Each recommendation must address one listed risk or finding and name it. Use only "
+        "figures that appear in the "
         "findings above. Do not copy the earlier steps' text." + WORDING + "."
     ),
     # Set as verifier_feedback before the one retry of the final agent.

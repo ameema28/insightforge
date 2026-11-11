@@ -19,6 +19,8 @@ LOW = {"lowest", "least", "worst", "smallest", "bottom", "min", "minimum", "fewe
 RATE = {"rate", "rates", "percentage", "percent", "share", "proportion"}
 UNITS = set(ROLE_SYNONYMS["units"])
 MAX_BULLETS = 3
+TOP_N = 10      # items listed under a top-item answer (C6)
+MAX_RISKS = 4   # risks in a summary (C4)
 
 
 # --------------------------------------------------------------------------- #
@@ -157,12 +159,15 @@ def scout_short(report: str) -> str:
     return line + (f" | Sheet used: {p.sheet}" if p.sheet else "")
 
 
-def scout_bullets(p: Profile, limit: int = 4) -> list[str]:
-    out = [f"- Data quality score: {p.score}", f"- Rows: {p.rows} | Columns: {p.cols}"]
+def scout_bullets(p: Profile, with_score: bool = True) -> list[str]:
+    """Profile bullets with EVERY quality flag (C1). The quality answer leaves
+    out the score and size lines, which its headline already states."""
+    out = [f"- Data quality score: {p.score}", f"- Rows: {p.rows} | Columns: {p.cols}"] \
+        if with_score else []
     if p.sheet:
         out.append(f"- Sheet used: {p.sheet}")
     out += [f"- Flag: {f}" for f in p.flags if "no major" not in f]
-    return out[:limit]
+    return out
 
 
 def scout_answer(question: str, report: str) -> str:
@@ -194,7 +199,7 @@ def scout_answer(question: str, report: str) -> str:
     if ans is None:
         size = f" for {p.rows} rows and {p.cols} columns" if p.rows and p.cols else ""
         ans = f"The data quality score is {p.score}{size}."
-    return "\n".join([f"Answer: {ans}", *scout_bullets(p)])
+    return "\n".join([f"Answer: {ans}", *scout_bullets(p, with_score=False)])
 
 
 # --------------------------------------------------------------------------- #
@@ -285,7 +290,7 @@ def _breakdown_answer(b: Breakdown, low: bool) -> str:
     return f"{item[0]} has the highest {b.what} ({item[1]})."
 
 
-def _bullets_for(b: Breakdown, n: int = MAX_BULLETS) -> list[str]:
+def _bullets_for(b: Breakdown, n: int = TOP_N) -> list[str]:
     out = []
     for k, v, extra in b.items[:n]:
         if b.kind == "rate":
@@ -369,15 +374,15 @@ def chart_answer(note: str, args: dict) -> str:
     """Answer line from the chart tool's plotted values (M10)."""
     kind = args.get("chart_type", "bar")
     y, x = args.get("y_column"), args.get("x_column")
-    chart_line = f"Chart: {y} by {x} ({kind} chart), shown below."
     m = _PLOTTED.search(note or "")
     if not m:
-        return f"Answer: {chart_line}"
+        return f"Answer: The {kind} chart shows {y} by {x}."
     first = m.group("vals").split("; ")[0]
     name, _, value = first.rpartition(": ")
     if kind == "line":
-        return f"Answer: {chart_line}\n- First point: {name} ({value})"
-    return f"Answer: {name} has the highest {m.group('what')} ({value}).\n{chart_line}"
+        return (f"Answer: The line chart shows {m.group('what')} by {m.group('x')}; "
+                f"the first point is {name} ({value}).")
+    return f"Answer: {name} has the highest {m.group('what')} ({value})."
 
 
 def analyst_summary_bullets(analysis: str) -> str:
@@ -409,32 +414,67 @@ def writer_summary(handoffs: str) -> str:
     tops = re.findall(r"^- (total .+?|average .+?|row count|.+? = .+? rate) by (.+?) \(top: (.+?)\):"
                       r"\n  - \3: (.+)$",
                       handoffs, re.M)
+    # C5: a Yes/No rate (e.g. churn by contract) is the main finding and headline
+    tops = sorted(tops, key=lambda t: not t[0].endswith(" rate"))
     findings = []
     for what, group, top, value in tops[:2]:
-        pct = "%" if what.endswith("rate") and not value.endswith("%") else ""
-        findings.append(f"- {top} leads {what} by {group} ({value}{pct}).")
+        if what.endswith(" rate"):
+            pct = "" if value.endswith("%") else "%"
+            findings.append(f"- {top} has the highest {what} by {group} ({value}{pct}).")
+        else:
+            findings.append(f"- {top} leads {what} by {group} ({value}).")
     if kv.get("rows"):
         findings.append(f"- Rows: {kv['rows']}; quality score {score}.")
-    risks = [f"- {f}" for f in flags[:MAX_BULLETS]] or ["- No major data-quality issues were flagged."]
-    recs = []
-    joined = " ".join(flags)
-    if "duplicate" in joined:
-        recs.append("- Remove the duplicate rows before reporting totals.")
-    if "missing" in joined:
-        recs.append("- Fill or exclude the missing and unreadable values in the worst column.")
-    if "case or spaces" in joined or "delimiter" in joined:
-        recs.append("- Standardise category spellings and split merged records.")
-    if not recs:
-        recs.append("- Keep monitoring the quality score as new data arrives.")
+    shown_flags = flags[:MAX_RISKS]
+    risks = [f"- {f}" for f in shown_flags] or ["- No major data-quality issues were flagged."]
+    # C4: every recommendation answers one listed risk (or, with none, a finding)
+    recs = [r for r in (_recommendation(f) for f in shown_flags) if r]
+    if not recs and tops:
+        what, group, top, _value = tops[0]
+        recs.append(f"- Check what drives {top}'s lead in {what} by {group} "
+                    f"(finding: {top} leads).")
     if tops:
         what, group, top, value = tops[0]
-        lead = f"{top} leads {what} by {group}"
+        if what.endswith(" rate"):
+            pct = "" if value.endswith("%") else "%"
+            lead = f"{top} has the highest {what} by {group} ({value}{pct})"
+        else:
+            lead = f"{top} leads {what} by {group}"
         answer = f"Answer: {lead}; data quality is {score}." if score else f"Answer: {lead}."
     else:
         answer = f"Answer: Data quality is {score}." if score else \
             "Answer: The earlier steps produced no figures to summarise."
-    return "\n".join([answer, "", "**Key findings**", *findings[:MAX_BULLETS], "",
-                      "**Risks**", *risks[:MAX_BULLETS], "", "**Recommendations**",
-                      *recs[:MAX_BULLETS]])
+    parts = [answer, "", "**Key findings**", *findings[:MAX_BULLETS], "",
+             "**Risks**", *risks]
+    if recs:
+        parts += ["", "**Recommendations**", *recs[:MAX_BULLETS]]
+    return "\n".join(parts)
+
+
+_COL_RE = re.compile(r"'([^']+)'")
+
+
+def _recommendation(flag: str) -> Optional[str]:
+    """One recommendation for one quality flag, naming the risk it answers."""
+    col = _COL_RE.search(flag)
+    where = f" in '{col.group(1)}'" if col else ""
+    if "duplicate row" in flag:
+        return "- Remove the duplicate rows before reporting totals (risk: duplicate rows)."
+    if "missing" in flag:
+        return (f"- Fill or exclude the missing and unreadable values{where} "
+                "(risk: missing values).")
+    if "case or spaces" in flag:
+        variant_col = flag.split(": ", 1)[-1].split(" (", 1)[0]
+        return (f"- Standardise the spellings in {variant_col} before comparing totals "
+                "(risk: spelling variants).")
+    if "delimiter" in flag:
+        return "- Split the values that contain the delimiter (risk: merged records)."
+    if "currency" in flag:
+        return f"- Convert the currency text{where} to numbers (risk: currency text)."
+    if "more than one format" in flag:
+        return f"- Use one date format{where} (risk: mixed date formats)."
+    if "constant" in flag:
+        return "- Check or drop the constant columns (risk: constant columns)."
+    return None
 
 

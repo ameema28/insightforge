@@ -26,7 +26,7 @@ from google.adk.events import Event, EventActions
 from google.adk.utils.context_utils import Aclosing
 from google.genai import types
 
-from agents.answers import compose, headline, not_available, tidy
+from agents.answers import compose, headline, not_available, tidy, variant_note
 from agents.columns import file_roles
 from agents.handoff import analyst_handoff, scout_handoff
 from agents.pipeline_prompts import TASKS, tasks_for
@@ -138,7 +138,10 @@ class InsightForgeFlow(BaseAgent):
 
         def final_text(r: dict) -> str:
             said = r.get("text", "")
-            return compose(head, said) if head is not None else tidy(said)
+            out = compose(head, said) if head is not None else tidy(said)
+            note = variant_note(route.intent, question, roles, get("scout_result"),
+                                get("analyst_result"), out)
+            return f"{out}\n{note}" if note and note not in out else out
 
         # Verifier: every figure must be in the tool outputs, and figures next
         # to a group item must be that item's (A2).

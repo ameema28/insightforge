@@ -67,8 +67,8 @@ def test_offline_quality_question_runs_only_the_scout(sample_csv):
     assert result.route["intent"] == "quality"
     assert result.agents_run == ["data_scout"]
     assert result.tool_calls == [("data_scout", "data_quality_report")]
-    assert "Data quality score:" in result.text
-    assert "Rows: 10 | Columns: 5" in result.text
+    assert "The data quality score is" in result.text
+    assert "for 10 rows and 5 columns" in result.text
 
 
 def test_offline_summary_runs_all_three_steps(sample_csv):
@@ -89,12 +89,13 @@ def test_offline_chart_picks_columns_from_question(messy_csv):
     result = make_pipeline("offline").run("s", "Show amount by product as a bar chart", messy_csv)
     assert ("analyst", "generate_chart") in result.tool_calls
     assert len(result.images) == 1
-    assert "Chart: amount by product (bar chart)" in result.text
+    assert "has the highest total amount (" in result.text and "shown below" not in result.text
 
 
 def test_offline_line_chart_on_sample(sample_csv):
     result = make_pipeline("offline").run("s", "Plot the revenue trend as a line chart", sample_csv)
-    assert "Chart: Revenue by" in result.text and "(line chart)" in result.text
+    assert "The line chart shows total Revenue by Date; the first point is 2026-01-01 (" \
+        in result.text
 
 
 def test_off_topic_question_is_refused_by_the_router_without_agents(sample_csv):
@@ -134,7 +135,7 @@ def test_app_shows_offline_label_and_runs_pipeline(monkeypatch):
     at.button(key="sample_sample_sales.csv").click().run()
     at.chat_input[0].set_value("What is the data quality of this file?").run()
     assert not at.exception
-    assert "Data quality score:" in "\n".join(m.value for m in at.markdown)
+    assert "The data quality score is" in "\n".join(m.value for m in at.markdown)
     st.cache_resource.clear()
 
 

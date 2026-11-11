@@ -89,7 +89,8 @@ def analyst_handoff(r: Optional[dict]) -> str:
         lines.append(f"- {col}: mean={s['mean']:.2f}, min={_summary_value(col, s['min'])}, "
                      f"max={_summary_value(col, s['max'])}, "
                      f"total={_summary_value(col, s['sum'])}")
-    for b in r.get("breakdowns") or []:
+    # a Yes/No rate (churn-type files) first: it is the main finding (C5)
+    for b in sorted(r.get("breakdowns") or [], key=lambda b: b["kind"] != "rate"):
         lines += breakdown_lines(b)
     chart = r.get("chart")
     if chart:

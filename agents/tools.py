@@ -306,6 +306,9 @@ def scout_record(profile: dict, df: pd.DataFrame, name: str) -> dict:
         "sheet": src.get("sheet") if src.get("sheets_available") else None,
         "sheets": list(src.get("sheets_available") or []),
         "roles": colroles.column_roles(df),
+        # {column: up to 3 spellings of one value}, e.g. HEADSET / Headset (C2)
+        "variants": {c: [f"'{v}'" if v != v.strip() else v for v in vs]
+                     for c, vs in (profile.get("category_variants") or {}).items()},
     }
 
 
@@ -505,6 +508,13 @@ def chart_series(df: pd.DataFrame, x: str, y: Optional[str], chart_type: str) ->
     return _cap(vals)
 
 
+def _label(key) -> str:
+    """A chart item as text: midnight timestamps as plain dates (2026-01-01)."""
+    if isinstance(key, pd.Timestamp) and key == key.normalize():
+        return key.strftime("%Y-%m-%d")
+    return str(key)
+
+
 def chart_kind(y: Optional[str]) -> str:
     """Breakdown kind a bar/line chart of y plots: total, average or count."""
     if not y:
@@ -574,8 +584,8 @@ def generate_chart(file_path: str, x_column: str, y_column: str, chart_type: str
                 _merge_analyst(tool_context, chart={
                     "x": str(x), "y": y, "type": chart_type, "kind": chart_kind(y),
                     "what": what,
-                    "values": {str(k): round(float(v), 2) for k, v in shown.items()},
-                    "top": (str(series.sort_values(ascending=False).index[0])
+                    "values": {_label(k): round(float(v), 2) for k, v in shown.items()},
+                    "top": (_label(series.sort_values(ascending=False).index[0])
                             if len(series) else None),
                 })
             plt.title(f"{y_label} by {x}")  # e.g. "Total amount by region" (A6)

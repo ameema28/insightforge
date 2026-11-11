@@ -144,6 +144,35 @@ def headline(intent: str, question: str, roles: dict, evidence, file_path: str,
 
 
 # --------------------------------------------------------------------------- #
+# Spelling variants (C2)
+# --------------------------------------------------------------------------- #
+def variant_note(intent: str, question: str, roles: dict, scout: Optional[dict],
+                 analyst: Optional[dict], final: str) -> str:
+    """'Note: <col> has spelling variants (e.g. HEADSET / Headset); totals are
+    per spelling.' for the group column(s) this answer is about. The data is
+    never merged. Empty when there is nothing to note."""
+    variants = (scout or {}).get("variants") or {}
+    if not variants or intent not in ("stats", "chart", "summary"):
+        return ""
+    analyst = analyst or {}
+    used: list[str] = []
+    if intent == "chart":
+        used = [(analyst.get("chart") or {}).get("x")]
+    else:
+        group = oa._group_from_question(question, roles) if intent == "stats" else None
+        if group:
+            used = [group]
+        else:  # the groups whose top item the answer names
+            used = [b["group"] for b in analyst.get("breakdowns") or []
+                    if b.get("top") and b["top"] in (final or "")]
+    notes = []
+    for col in dict.fromkeys(c for c in used if c in variants):
+        shown = " / ".join(variants[col][:2])
+        notes.append(f"Note: {col} has spelling variants (e.g. {shown}); totals are per spelling.")
+    return "\n".join(notes)
+
+
+# --------------------------------------------------------------------------- #
 # Not available (A4)
 # --------------------------------------------------------------------------- #
 def suggestions(roles: dict, limit: int = 3) -> list[str]:
