@@ -11,7 +11,7 @@ import re
 import tempfile
 from pathlib import Path
 
-DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
+DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # File types the loader can read with the installed dependencies.
@@ -98,12 +98,12 @@ def rate_limit_per_min() -> int:
 
 
 def global_llm_calls_per_min() -> int:
-    return get_int("GLOBAL_LLM_CALLS_PER_MIN", 10)
+    return get_int("GLOBAL_LLM_CALLS_PER_MIN", 13)
 
 
 def global_llm_calls_per_day() -> int:
     """Model calls per rolling 24 hours for the whole process."""
-    return get_int("GLOBAL_LLM_CALLS_PER_DAY", 200)
+    return get_int("GLOBAL_LLM_CALLS_PER_DAY", 400)
 
 
 def max_llm_calls_per_question() -> int:

@@ -10,7 +10,7 @@ AGENTS_DIR = Path(__file__).parent.parent / "agents"
 
 def test_default_model_when_unset(monkeypatch):
     monkeypatch.delenv("GEMINI_MODEL", raising=False)
-    assert get_gemini_model() == DEFAULT_GEMINI_MODEL == "gemini-2.5-flash"
+    assert get_gemini_model() == DEFAULT_GEMINI_MODEL == "gemini-3.5-flash-lite"
 
 
 def test_blank_value_falls_back_to_default(monkeypatch):

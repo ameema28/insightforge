@@ -14,11 +14,11 @@ steps in order and check each result.
 | Variable | Default | Meaning |
 |---|---|---|
 | `GOOGLE_API_KEY` (or `GEMINI_API_KEY`) | unset | Gemini key. Unset, empty, a template placeholder (e.g. `your_..._here`) or shorter than 20 characters = offline demo mode. Set via Secret Manager only. |
-| `GEMINI_MODEL` | `gemini-2.5-flash` | Model used by every agent. Change it here if a model is retired; no code change needed. |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Model used by every agent. Change it here if a model is retired; no code change needed. |
 | `INSIGHTFORGE_OFFLINE` | unset | `1` forces offline mode even when a key is set. |
 | `RATE_LIMIT_PER_MIN` | `3` | Questions per browser session per minute. |
-| `GLOBAL_LLM_CALLS_PER_MIN` | `10` | Model calls per minute, whole instance. |
-| `GLOBAL_LLM_CALLS_PER_DAY` | `200` | Model calls per rolling 24 h, whole instance. |
+| `GLOBAL_LLM_CALLS_PER_MIN` | `13` | Model calls per minute, whole instance. |
+| `GLOBAL_LLM_CALLS_PER_DAY` | `400` | Model calls per rolling 24 h, whole instance. |
 | `MAX_LLM_CALLS_PER_QUESTION` | `8` | Hard cap per question; must be <= `GLOBAL_LLM_CALLS_PER_MIN` (checked at startup). |
 | `MAX_QUESTION_CHARS` | `500` | Longest accepted question. |
 | `MAX_UPLOAD_MB` | `10` | Largest upload. |
@@ -33,7 +33,8 @@ The image starts Streamlit with `--client.toolbarMode=viewer` (no developer tool
 ## What the limits do and don't protect
 - In live mode a question first **reserves** `MAX_LLM_CALLS_PER_QUESTION` calls from the global budget. Afterwards the reservation drops to the calls actually made (about 5 per question).
 - If the per-minute or per-day budget can't cover a question, it is **not sent to Gemini**. It is answered in offline demo mode instead (deterministic templates over pandas, no language model), and the answer says so. A question never stops half-way.
-- With the defaults (10 per minute, 8 reserved per question), about **one live (Gemini) answer per minute** for the whole site; further questions in that minute get labelled offline answers.
+- With the defaults (13 per minute, 8 reserved per question), about **two live (Gemini) answers per minute** for the whole site when each uses 5 calls or fewer; further questions in that minute get labelled offline answers.
+- **Model limits these defaults are sized for** (from Google AI Studio, checked by Amy on 2026-11-11; Google changes them, so check again before relying on them): `gemini-3.5-flash-lite` free tier, 15 requests per minute and 500 requests per day. The defaults (13 / 400) leave headroom. `gemini-2.5-flash` is no longer on the free tier.
 - Offline mode (no valid key) makes no Gemini calls and doesn't use the global budget. The per-session limit (`RATE_LIMIT_PER_MIN`) still applies.
 - Over the per-session limit, the visitor sees: "You've asked 3 questions in the last minute. Please wait a moment and try again."
 - Text in uploaded data that looks like an instruction to the model (same patterns as the question check) is replaced in tool results before the model sees it. This is a regex list, not a complete defence.
@@ -104,7 +105,7 @@ gcloud run deploy insightforge \
   --cpu=1 --memory=512Mi \
   --timeout=3600 --session-affinity \
   --set-secrets=GOOGLE_API_KEY=gemini-api-key:latest \
-  --set-env-vars=GEMINI_MODEL=gemini-2.5-flash
+  --set-env-vars=GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 - `--timeout=3600`: Streamlit keeps a websocket open for each visitor, and Cloud Run closes requests at the timeout (the visitor's page then reconnects).
 - `--session-affinity`: keeps a visitor on the same instance.
@@ -124,7 +125,7 @@ URL=$(gcloud run services describe insightforge --region="$REGION" --format='val
 curl -fsS "$URL/_stcore/health"; echo        # expect: ok
 ```
 Then in a browser:
-1. Open `$URL`. The sidebar shows **"Live mode: Gemini (gemini-2.5-flash)"**. If it says "Offline demo mode", the secret isn't reaching the service.
+1. Open `$URL`. The sidebar shows **"Live mode: Gemini (gemini-3.5-flash-lite)"**. If it says "Offline demo mode", the secret isn't reaching the service.
 2. Click **"Sales sample"**, then ask: `How many rows does this file have?`
 3. Expect three sections (Data Scout, Analyst, Report Writer), and the **Step trace** expander listing each agent, model and tool step.
 

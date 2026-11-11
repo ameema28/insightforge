@@ -58,7 +58,7 @@ def test_placeholder_key_gives_offline_app_without_showing_the_value(monkeypatch
 
 def test_make_pipeline_live_uses_configured_model_name():
     pipe = make_pipeline("live")
-    assert [a.model for a in pipe.agent.sub_agents] == ["gemini-2.5-flash"] * 3
+    assert [a.model for a in pipe.agent.sub_agents] == ["gemini-3.5-flash-lite"] * 3
 
 
 def test_offline_quality_question_runs_all_steps(sample_csv):
