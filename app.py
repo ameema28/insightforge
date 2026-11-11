@@ -25,6 +25,7 @@ from agents.columns import file_roles
 from agents.models import failure_note, is_model_failure
 from agents.offline_llm import OFFLINE_LABEL
 from agents.pipeline import CHART_PLACEHOLDER, make_pipeline
+from agents.tracing import log_step, session_hash
 from agents.settings import (
     allowed_extensions,
     get_gemini_model,
@@ -64,6 +65,8 @@ SAMPLE_FILES = {
     "Sales sample": "sample_sales.csv",
     "Messy sales demo": "demo_messy_sales.csv",
 }
+INJECTION_REPLY = ("I can't follow instructions like that. "
+                   "Ask me a question about your data instead.")
 
 st.set_page_config(
     page_title="InsightForge",
@@ -356,9 +359,13 @@ def process_prompt(prompt: str) -> None:
         add_assistant(f"✋ {length_msg}")
         return
 
-    is_safe, reason = injection_guardrail.check(prompt)
+    is_safe, _reason = injection_guardrail.check(prompt)
     if not is_safe:
-        add_assistant(f"🛡️ SECURITY_BLOCKED: {reason}")
+        # Still blocked before any agent runs. The reply doesn't repeat the
+        # matched phrase, and the log line holds no text from the question.
+        log_step({"event": "guardrail", "agent": "input_guardrail", "status": "blocked",
+                  "mode": MODE, "session": session_hash(st.session_state.session_id)})
+        add_assistant(f"🛡️ {INJECTION_REPLY}")
         return
     allowed, limit_msg = rate_limiter.check(st.session_state.session_id)
     if not allowed:
