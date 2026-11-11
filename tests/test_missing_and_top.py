@@ -29,11 +29,11 @@ def test_clean_file_keeps_plain_missing_wording(tmp_path):
 
 def test_analyze_csv_reports_split_and_top_names(sample_csv, messy_csv):
     sales = analyze_csv(sample_csv)
-    assert "Top Region by total Revenue: East (1,600)" in sales
-    assert "Top Product by total Revenue: Laptop (4,800)" in sales
+    assert "Top Region by total Revenue: East (1,600.00)" in sales
+    assert "Top Product by total Revenue: Laptop (4,800.00)" in sales
     assert "Missing Values (Total): 128 (116 empty or NA, 12 unreadable)" in analyze_csv(messy_csv)
 
 
 def test_offline_answer_names_highest_revenue_region(sample_csv):
     result = make_pipeline("offline").run("s", "Which region has the highest revenue?", sample_csv)
-    assert "Answer: East has the highest total Revenue (1,600)." in result.text
+    assert "Answer: East has the highest total Revenue (1,600.00)." in result.text

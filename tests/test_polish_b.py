@@ -89,7 +89,7 @@ def test_b3_quality_draft_passes_the_verifier(messy_csv):
 
 def test_verify_log_line_has_the_unmatched_count_only(sample_csv):
     analyst = ScriptedLlm(script=[fn_call("analyze_csv", file_path="f"),
-                                  text("Answer: East has 9,999 total Revenue.")], requests=[])
+                                  text("Answer: East.\n- 9,999 rows were read")], requests=[])
     scout = ScriptedLlm(script=[fn_call("data_quality_report", file_path="f"), text("ok")],
                         requests=[])
     pipe = InsightForgePipeline(models={"data_scout": scout, "analyst": analyst,

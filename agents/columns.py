@@ -40,6 +40,45 @@ MIN_GROUPS, MAX_GROUPS = 2, 20
 TEXT_DTYPES = {"object", "str", "string"}
 
 
+# Aggregation by column meaning (A7): amounts that add up are summed
+# ("total"); per-item levels (prices, charges, rates, scores, ages) are
+# averaged ("average"). A name with "total" is always summed (TotalCharges).
+SUM_WORDS = {"sales", "revenue", "amount", "total", "quantity", "qty", "units", "unit",
+             "profit", "spend", "payment", "payments", "income", "volume", "orders"}
+MEAN_WORDS = {"price", "prices", "charges", "charge", "fee", "fees", "cost", "costs", "rate",
+              "rates", "score", "scores", "age", "rating", "ratings", "tenure", "discount",
+              "salary", "temperature", "percent", "percentage", "pct", "ratio"}
+# Money-like names: shown with 2 decimals (A5).
+MONEY_WORDS = {"revenue", "sales", "amount", "charges", "charge", "cost", "costs", "price",
+               "prices", "fee", "fees", "spend", "payment", "payments", "income", "profit",
+               "salary"}
+
+
+def aggregation(col: Optional[str]) -> str:
+    """'sum' or 'mean' for a measure column, from its name. Unknown names are
+    averaged: an average is always meaningful, a total often is not."""
+    w = words(col or "")
+    if not w:
+        return "sum"
+    if "total" in w:
+        return "sum"
+    for group in (w[-1:], w):  # head noun first, then any word
+        if set(group) & MEAN_WORDS:
+            return "mean"
+        if set(group) & SUM_WORDS:
+            return "sum"
+    return "mean"
+
+
+def agg_word(col: Optional[str]) -> str:
+    """'total' or 'average' (the wording that goes with aggregation())."""
+    return "total" if aggregation(col) == "sum" else "average"
+
+
+def is_money(col: Optional[str]) -> bool:
+    return bool(set(words(col or "")) & MONEY_WORDS)
+
+
 def words(name: str) -> list[str]:
     """'MonthlyCharges' -> ['monthly', 'charges']; 'Row ID' -> ['row', 'id']."""
     spaced = re.sub(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])", " ", str(name))
@@ -158,6 +197,7 @@ def column_roles(df: pd.DataFrame) -> dict:
     measures = measure_columns(df)
     return {
         "columns": [str(c) for c in df.columns],
+        "rows": int(len(df)),
         "value_column": value_column(df),
         "measures": [str(c) for c in measures],
         "groups": [str(c) for c in group_columns(df)],

@@ -155,8 +155,9 @@ def chart_columns_from_roles(question: str, roles: dict) -> tuple[str, str]:
     if x is None and kind == "line":
         x = next((c for c in usable if c in (roles.get("dates") or [])), None)
     if x is None:
+        # never guess: a group column, or (for a line chart) a date column, or nothing
         groups = [g for g in roles.get("groups") or [] if g in usable]
-        x = groups[0] if groups else (usable[0] if usable else (cols[0] if cols else ""))
+        x = groups[0] if groups else ""
     return x, y
 
 
@@ -214,9 +215,10 @@ class OfflineLlm(BaseLlm):
         roles = roles_from_handoff(_section(system, SCOUT_HEADER))
         if TASKS["analyst_chart_final"] in system:
             if "generate_chart" not in results:
-                if not roles["columns"]:
-                    return _say("The chart step failed: the Data Scout found no columns.")
                 x, y = chart_columns_from_roles(question, roles)
+                if not roles["columns"] or not x:
+                    return _say("No chart could be drawn: the file has no group or date "
+                                "column for the axis.")
                 return _call("generate_chart", file_path=file_name, x_column=x, y_column=y,
                              chart_type=chart_type_for(question))
             note = results["generate_chart"]

@@ -70,14 +70,19 @@ def _models(*answers):
 
 def test_bad_then_good_answer_is_retried_once_and_verified(sample_csv, caplog):
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
-    models = _models("Answer: East has 1,650.", "Answer: East has the highest total Revenue (1,600).")
+    # The model's own Answer line is replaced by the computed headline (A1), so
+    # the wrong figure sits in its explanation.
+    models = _models("Answer: East.\n- East: 1,650 total Revenue",
+                     "Answer: East.\n- East: 1,600.00 total Revenue")
     result = InsightForgePipeline(models=models).run("s", "Which region has the highest revenue?",
                                                      sample_csv)
     assert {k: v for k, v in result.answer_check.items() if k != "ms"} == {
-        "status": "verified", "checked": 1, "unmatched": [], "retried": True}
+        "status": "verified", "checked": 2, "unmatched": [], "misattributed": [],
+        "retried": True, "unverifiable": False}
     assert isinstance(result.answer_check["ms"], int)
-    assert result.sections[-1] == ("analyst", "Answer: East has the highest total Revenue (1,600).")
-    assert result.superseded == [("analyst", "Answer: East has 1,650.")]
+    assert result.sections[-1] == ("analyst", "Answer: East has the highest total Revenue "
+                                              "(1,600.00).\n- East: 1,600.00 total Revenue")
+    assert result.superseded == [("analyst", "Answer: East.\n- East: 1,650 total Revenue")]
     retry_instruction = str(models["analyst"].requests[-1].config.system_instruction)
     assert "VERIFIER: these figures" in retry_instruction and "1,650" in retry_instruction
     assert result.llm_calls == 2 + 3  # Scout 2, Analyst tool + answer + retry
@@ -85,10 +90,11 @@ def test_bad_then_good_answer_is_retried_once_and_verified(sample_csv, caplog):
 
 def test_bad_twice_is_shown_unverified_and_logged_without_figures(sample_csv, caplog):
     caplog.set_level(logging.INFO, logger=LOGGER_NAME)
-    result = InsightForgePipeline(models=_models("Answer: East has 1,650.")).run(
+    result = InsightForgePipeline(models=_models("Answer: East.\n- East: 1,650 total")).run(
         "s", "Which region has the highest revenue?", sample_csv)
     assert result.answer_check["status"] == "unverified" and result.answer_check["retried"]
-    assert result.sections[-1][1] == "Answer: East has 1,650."
+    assert result.answer_check["unverifiable"]  # A3: the app replaces it (live mode)
+    assert result.sections[-1][1].endswith("- East: 1,650 total")
     lines = [json.loads(JsonLineFormatter().format(r)) for r in caplog.records
              if r.name == LOGGER_NAME]
     verify_lines = [ln for ln in lines if ln["event"] == "verify"]

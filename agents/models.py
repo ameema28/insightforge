@@ -94,6 +94,8 @@ def is_model_failure(error: BaseException) -> bool:
 OFFLINE_TAIL = ("so this answer was made in **offline demo mode** "
                 "(fixed templates over pandas computations; no language model).")
 INTERNAL_NOTE = f"⚠️ The live pipeline hit an internal error, {OFFLINE_TAIL}"
+UNVERIFIABLE_NOTE = ("The model's answer could not be checked against the data, so this "
+                     "answer comes from the direct calculation.")
 NO_ANSWER = ("Sorry, I couldn't answer that question from this file. "
              "Try one of the example questions.")
 

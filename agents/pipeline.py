@@ -48,7 +48,7 @@ from agents.settings import (
     max_llm_calls_per_question,
     validate_limits,
 )
-from agents.tools import fmt_num, group_breakdown
+from agents.tools import fmt_value, group_breakdown
 from agents.tracing import TracePlugin
 from security.guardrails import GlobalLlmBudget, injection_guardrail
 
@@ -59,7 +59,7 @@ ROUTER = "router"  # section label for the flow's own scope reply
 QUESTION_STATE_KEYS = (
     "question", "file_path", "file_name", "route", "scout_result", "analyst_result",
     "evidence", "scout_handoff", "analyst_handoff", "scout_task", "analyst_task",
-    "writer_task", "verifier_feedback", "answer_check",
+    "writer_task", "verifier_feedback", "answer_check", "final_answer",
 )
 IMAGE_PREFIX = "data:image/png;base64,"
 CHART_PLACEHOLDER = "Chart generated and shown to the user. (Image omitted from model context.)"
@@ -100,7 +100,8 @@ def chart_note(tool_context) -> str:
     values = chart.get("values") or {}
     if not values:
         return CHART_PLACEHOLDER
-    shown = "; ".join(f"{k}: {fmt_num(v)}" for k, v in values.items())
+    shown = "; ".join(f"{k}: {fmt_value(v, chart.get('y'), chart.get('kind', 'total'))}"
+                      for k, v in values.items())
     note = (f"{CHART_PLACEHOLDER}\nPlotted values ({chart.get('what')} by {chart['x']}, "
             f"largest first): {shown}")
     return injection_guardrail.redact(note)[0]
@@ -139,12 +140,24 @@ def run_with_fallback(primary: "InsightForgePipeline", offline_factory, session_
     Offline mode has nothing to fall back to: an exception there, or in the
     offline fallback itself, raises PipelineFailed.
     """
-    from agents.models import INTERNAL_NOTE, budget_note, failure_note, is_model_failure
+    from agents.models import (
+        INTERNAL_NOTE,
+        UNVERIFIABLE_NOTE,
+        budget_note,
+        failure_note,
+        is_model_failure,
+    )
     from agents.tracing import log_step, session_hash
     from security.guardrails import BudgetExceeded
 
     try:
-        return primary.run(session_id, question, file_path, file_name), ""
+        result = primary.run(session_id, question, file_path, file_name)
+        if primary.mode != "live" or not (result.answer_check or {}).get("unverifiable"):
+            return result, ""
+        # A3: the live answer failed the figure check twice -> direct calculation
+        log_step({"event": "fallback", "agent": "verifier", "mode": "live", "count": 1,
+                  "session": session_hash(session_id)})
+        note = UNVERIFIABLE_NOTE
     except BudgetExceeded as e:
         note = budget_note(e.kind)
     except Exception as e:
@@ -453,6 +466,7 @@ class InsightForgePipeline:
         # earlier question is reset here so nothing carries over.
         state = {**{k: None for k in QUESTION_STATE_KEYS},
                  "question": question, "file_path": file_path, "file_name": file_name}
+        final_answer: Optional[str] = None
         async for event in self.runner.run_async(
             user_id=session_id,
             session_id=session_id,
@@ -477,6 +491,8 @@ class InsightForgePipeline:
                         break
             if delta.get("evidence"):
                 result.evidence = [str(e) for e in delta["evidence"]]
+            if delta.get("final_answer"):
+                final_answer = str(delta["final_answer"])
             if delta.get("answer_check"):
                 result.answer_check = dict(delta["answer_check"])
                 # status only: never the figures or the answer text
@@ -500,3 +516,11 @@ class InsightForgePipeline:
             joined = "".join(texts).strip()
             if joined and (author in PIPELINE_AGENTS or author == ROUTER):
                 result.sections.append((author, joined))
+        if final_answer:
+            # The flow's composed answer (computed headline + the final agent's
+            # text, A1) replaces the final agent's raw reply.
+            final = (result.route.get("agents") or [ROUTER])[-1]
+            if result.sections and result.sections[-1][0] == final:
+                result.sections[-1] = (final, final_answer)
+            else:
+                result.sections.append((final, final_answer))

@@ -161,6 +161,31 @@ def fmt_num(value: float) -> str:
     return f"{v:,.0f}" if abs(v - round(v)) < 1e-9 else f"{v:,.2f}"
 
 
+def fmt_value(value: float, column: Optional[str] = None, kind: str = "total") -> str:
+    """A figure as shown in answers (A5): money-like columns with 2 decimals
+    ('1,600.00'), whole numbers and counts without decimals ('128'), other
+    values with 2 decimals. `kind` 'count' is always a whole number."""
+    v = float(value)
+    if kind == "count":
+        return f"{v:,.0f}"
+    if column is not None and colroles.is_money(column):
+        return f"{v:,.2f}"
+    return fmt_num(v)
+
+
+def _stat(value: float, integer: bool) -> str:
+    """A numeric-summary figure: whole-number columns keep whole totals/min/max."""
+    v = float(value)
+    return f"{v:.0f}" if integer and abs(v - round(v)) < 1e-9 else f"{v:.2f}"
+
+
+def measure_label(measure: Optional[str], kind: str) -> str:
+    """'total amount', 'average MonthlyCharges' or 'row count'."""
+    if kind == "count" or not measure:
+        return "row count"
+    return f"{'average' if kind == 'average' else 'total'} {measure}"
+
+
 def find_column(df: pd.DataFrame, name: str) -> Optional[str]:
     """Exact column name, else case/space-insensitive match."""
     if name in df.columns:
@@ -187,12 +212,18 @@ def _cap(series: pd.Series, limit: int = MAX_BARS) -> pd.Series:
 
 def breakdown_values(df: pd.DataFrame, group: str, measure: Optional[str]) -> Tuple[str, pd.Series]:
     """(kind, values) for one group column: 'total' (sum of a numeric measure),
-    'rate' (share of 'yes' in a flag column, 0-100) or 'count' (rows)."""
+    'average' (mean of a price/rate-like measure, see columns.aggregation),
+    'rate' (share of 'yes' in a flag column, 0-100) or 'count' (rows).
+    Largest first; 'Other' (the rest) is summed for totals and counts and
+    left out for averages and rates, where a sum would mean nothing."""
     g = df[group].astype("string")
     if measure and colroles.is_flag(df[measure]):
         pos = colroles.flag_positive(df[measure])
         rates = pos.groupby(g).mean().dropna() * 100
         return "rate", rates.sort_values(ascending=False)
+    if measure and colroles.aggregation(measure) == "mean":
+        means = df[measure].groupby(g).mean().dropna().sort_values(ascending=False)
+        return "average", means.iloc[:MAX_BARS]
     if measure:
         return "total", _cap(df[measure].groupby(g).sum())
     return "count", _cap(g.value_counts())
@@ -227,17 +258,17 @@ def breakdown_text(df: pd.DataFrame, group: str, measure: Optional[str]) -> str:
             n_yes, n = int(counts.loc[k, "sum"]), int(counts.loc[k, "count"])
             lines.append(f"  {k}: {v:.1f}% {label} ({n_yes} of {n})")
         return "\n".join(lines)
-    what = f"total {measure}" if kind == "total" else "row count"
+    what = measure_label(measure, kind)
     lines = [f"\n{str(group).upper()}-LEVEL BREAKDOWN ({what})", "-" * 30,
-             f"  Top {group} by {what}: {top} ({fmt_num(vals.iloc[0])})"]
+             f"  Top {group} by {what}: {top} ({fmt_value(vals.iloc[0], measure, kind)})"]
     units = colroles.role_column(df, "units")
     for k, v in vals.items():
         extra = ""
         if (kind == "total" and units and units != measure and not str(k).startswith("Other (")
                 and pd.api.types.is_numeric_dtype(df[units])):
             unit_total = df.loc[df[group].astype("string") == k, units].sum()
-            extra = f", {fmt_num(unit_total)} {units}"
-        lines.append(f"  {k}: {fmt_num(v)} {what}{extra}")
+            extra = f", {fmt_value(unit_total, units)} {units}"
+        lines.append(f"  {k}: {fmt_value(v, measure, kind)} {what}{extra}")
     return "\n".join(lines)
 
 
@@ -392,8 +423,10 @@ def _analysis_text(df: pd.DataFrame, name: str) -> str:
     if measures:
         for c in measures:
             s = df[c]
-            lines.append(f"  {c}: mean={s.mean():.2f}, std={s.std():.2f}, min={s.min():.2f}, "
-                         f"max={s.max():.2f}, total={s.sum():.2f}")
+            whole = not colroles.is_money(c) and bool(((s.dropna() % 1) == 0).all())
+            lines.append(f"  {c}: mean={s.mean():.2f}, std={s.std():.2f}, "
+                         f"min={_stat(s.min(), whole)}, max={_stat(s.max(), whole)}, "
+                         f"total={_stat(s.sum(), whole)}")
     else:
         lines.append("No numeric measure columns detected.")
 
@@ -459,12 +492,24 @@ def chart_series(df: pd.DataFrame, x: str, y: Optional[str], chart_type: str) ->
     Bars: largest first, at most MAX_BARS, the rest as "Other". Lines: in x
     order (dates or categories), not capped.
     """
+    mean = bool(y) and colroles.aggregation(y) == "mean"
     if chart_type == "line":
-        vals = df.groupby(x)[y].sum() if y else df.groupby(x).size()
-        return vals.sort_index()
+        if not y:
+            return df.groupby(x).size().sort_index()
+        grouped = df.groupby(x)[y]
+        return (grouped.mean() if mean else grouped.sum()).sort_index()
     key = df[x].astype("string") if not pd.api.types.is_numeric_dtype(df[x]) else df[x]
+    if mean:
+        return df[y].groupby(key).mean().dropna().sort_values(ascending=False).iloc[:MAX_BARS]
     vals = df[y].groupby(key).sum() if y else key.value_counts()
     return _cap(vals)
+
+
+def chart_kind(y: Optional[str]) -> str:
+    """Breakdown kind a bar/line chart of y plots: total, average or count."""
+    if not y:
+        return "count"
+    return "average" if colroles.aggregation(y) == "mean" else "total"
 
 
 def generate_chart(file_path: str, x_column: str, y_column: str, chart_type: str = "bar",
@@ -519,17 +564,21 @@ def generate_chart(file_path: str, x_column: str, y_column: str, chart_type: str
                                                     "values": {}, "top": None})
             else:
                 series = chart_series(df, x, y, chart_type)
+                if series.empty:
+                    return "ERROR: there are no values to plot for this column pair."
                 series.plot(kind=chart_type, ax=ax, legend=False,
                             **({"marker": "o"} if chart_type == "line" else {}))
                 shown = series.head(MAX_BARS + 1)
+                what = measure_label(y, chart_kind(y))
+                y_label = what[0].upper() + what[1:]
                 _merge_analyst(tool_context, chart={
-                    "x": str(x), "y": y, "type": chart_type,
-                    "what": f"total {y}" if y else "row count",
+                    "x": str(x), "y": y, "type": chart_type, "kind": chart_kind(y),
+                    "what": what,
                     "values": {str(k): round(float(v), 2) for k, v in shown.items()},
                     "top": (str(series.sort_values(ascending=False).index[0])
                             if len(series) else None),
                 })
-            plt.title(f"{y_label} by {x}")
+            plt.title(f"{y_label} by {x}")  # e.g. "Total amount by region" (A6)
             plt.xlabel(x)
             plt.ylabel(y_label)
             plt.xticks(rotation=45, ha="right")

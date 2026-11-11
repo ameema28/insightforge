@@ -16,17 +16,26 @@ Rules
   appear in the user's question ("top 3"), and date tokens (2026-01-15,
   01/15/2026; years are only ignored inside such dates).
 
+Attribution (A2)
+- For every group item the tools reported (breakdown and chart values), the
+  first figure written after the item in the same clause must be one of
+  THAT item's printed values ("North: 72,407.91" fails when 72,407.91 is
+  East's). Items match case-sensitively on whole words.
+
 Known limits
 - False "unverified" (a correct answer flagged): derived values the tools
   never printed (shares, differences, the model's own averages), rescaled
   units ("1.6k"), EU formats ("1.600,50"), rounding to tens ("about 1,600"),
-  counts of listed items ("3 regions") not in the question.
-- False "verified" (a wrong answer passes): ATTRIBUTION is not checked
-  ("North: 1,600" passes when 1,600 belongs to East); small integers are
-  almost always somewhere in the evidence; spelled-out numbers are not
-  checked; dates are ignored; the e*100 percentage rule can coincide.
-So the badge means "every figure appears in the tool output", not "the
-answer is correct".
+  counts of listed items ("3 regions") not in the question; a sentence that
+  names an item and then another item's figure in the same clause.
+- False "verified" (a wrong answer passes): attribution is only checked for
+  group items, not for columns ("21.9% missing in amount" passes when the
+  21.9% is another column's); a figure written BEFORE its item is not tied
+  to it; small integers are almost always somewhere in the evidence;
+  spelled-out numbers are not checked; dates are ignored; the e*100
+  percentage rule can coincide.
+So the badge means "every figure appears in the tool output, and figures
+next to a group item are that item's", not "the answer is correct".
 """
 
 from __future__ import annotations
@@ -37,8 +46,8 @@ from typing import Any, Iterable
 
 BADGE_OK = "All figures found in tool output"
 BADGE_FAIL = "Some figures could not be verified"
-BADGE_HELP = ("Every number in the answer was found in this question's tool outputs. "
-              "It does not check which item each number belongs to.")
+BADGE_HELP = ("Every number in the answer was found in this question's tool outputs, and a "
+              "number written next to a group item (e.g. a region) is that item's value.")
 
 NUM_RE = re.compile(r"(?<![\w.\-])[-−]?\$?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?%?(?!\w)")
 DATE_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}(?:[ T]\d{2}:\d{2}(?::\d{2})?)?\b"
@@ -59,10 +68,12 @@ class Check:
     status: str  # "verified" | "unverified" | "no_figures"
     figures: list[str] = field(default_factory=list)
     unmatched: list[str] = field(default_factory=list)
+    # "<item>: <figure>" pairs where the figure belongs to another item
+    misattributed: list[str] = field(default_factory=list)
 
     def as_dict(self) -> dict:
         return {"status": self.status, "checked": len(self.figures),
-                "unmatched": list(self.unmatched)}
+                "unmatched": list(self.unmatched), "misattributed": list(self.misattributed)}
 
 
 def _parse(token: str) -> Figure:
@@ -115,7 +126,71 @@ def _matches(f: Figure, values: list[float]) -> bool:
     return False
 
 
+# --------------------------------------------------------------------------- #
+# Attribution: a figure written next to a group item must be THAT item's value
+# --------------------------------------------------------------------------- #
+_EVIDENCE_ITEM_RE = re.compile(r"^\s*(?:-\s+)?(?P<k>[^:\n]{1,80}?):\s(?P<rest>.+)$", re.M)
+_CLAUSE_END = re.compile(r"[;\n]")
+
+
+def _records(evidence: Iterable[Any]) -> list[dict]:
+    return [e for e in evidence if isinstance(e, dict)]
+
+
+def item_values(evidence: Iterable[Any]) -> dict[str, list[float]]:
+    """{group item: every value printed for it} from the structured results
+    (breakdowns and chart values) and the matching '  <item>: ...' lines of
+    the tool outputs (so '9 Units' or '(3 of 24)' on East's line belong to East)."""
+    evidence = list(evidence)
+    items: dict[str, list[float]] = {}
+    for rec in _records(evidence):
+        for b in rec.get("breakdowns") or []:
+            for k, v in (b.get("values") or {}).items():
+                items.setdefault(str(k), []).append(float(v))
+        for k, v in ((rec.get("chart") or {}).get("values") or {}).items():
+            items.setdefault(str(k), []).append(float(v))
+    # an item named like a number ("1", "2024") can't be told apart from a figure
+    items = {k: v for k, v in items.items() if k.strip() and not NUM_RE.fullmatch(k.strip())}
+    for text in (e for e in evidence if isinstance(e, str)):
+        for m in _EVIDENCE_ITEM_RE.finditer(text):
+            key = m.group("k").strip()
+            if key in items:
+                items[key] += [f.value for f in figures(m.group("rest"))]
+    return items
+
+
+def misattributed(answer: str, evidence: Iterable[Any], question: str = "") -> list[str]:
+    """'<item> ... <number>' pairs where the number is not that item's value.
+
+    The number checked is the first figure after an item mention, in the
+    same clause (up to the next item, ';' or line end). Item names match
+    case-sensitively on whole words. Figures from the question are skipped.
+    """
+    items = item_values(evidence)
+    if not items:
+        return []
+    text = (answer or "").replace("**", "")
+    text = DATE_RE.sub(" ", text)
+    asked = {f.value for f in figures(question)}
+    names = sorted(items, key=len, reverse=True)
+    rx = re.compile(r"(?<![\w-])(?:" + "|".join(re.escape(n) for n in names) + r")(?![\w-])")
+    bad: list[str] = []
+    for line in text.splitlines():
+        spots = []
+        for m in rx.finditer(line):
+            if not any(s <= m.start() < e for _, s, e in spots):
+                spots.append((m.group(0), m.start(), m.end()))
+        for i, (name, _, end) in enumerate(spots):
+            stop = spots[i + 1][1] if i + 1 < len(spots) else len(line)
+            clause = _CLAUSE_END.split(line[end:stop], 1)[0]
+            found = [f for f in figures(clause) if f.value not in asked]
+            if found and not _matches(found[0], items[name]):
+                bad.append(f"{name}: {found[0].text}")
+    return list(dict.fromkeys(bad))
+
+
 def verify(answer: str, evidence: Iterable[Any], question: str = "") -> Check:
+    evidence = list(evidence)
     found = figures(answer)
     asked = {f.value for f in figures(question)}
     to_check = [f for f in found if f.value not in asked]
@@ -123,5 +198,6 @@ def verify(answer: str, evidence: Iterable[Any], question: str = "") -> Check:
         return Check("no_figures")
     values = evidence_values(evidence)
     unmatched = [f.text for f in to_check if not _matches(f, values)]
-    return Check("unverified" if unmatched else "verified",
-                 [f.text for f in to_check], list(dict.fromkeys(unmatched)))
+    wrong_item = misattributed(answer, evidence, question)
+    return Check("unverified" if unmatched or wrong_item else "verified",
+                 [f.text for f in to_check], list(dict.fromkeys(unmatched)), wrong_item)

@@ -40,10 +40,11 @@ class Breakdown:
         return None
 
 
-_SECTION = re.compile(r"^(?P<g>.+)-LEVEL BREAKDOWN \((?P<what>total (?P<m>.+)|row count)\)$")
+_SECTION = re.compile(r"^(?P<g>.+)-LEVEL BREAKDOWN \((?P<what>(?P<agg>total|average) (?P<m>.+)"
+                      r"|row count)\)$")
 _RATE_SECTION = re.compile(r"^RATE BREAKDOWN: (?P<m>.+) = (?P<label>.+) by (?P<g>.+)$")
 _TOP = re.compile(r"^  Top (?P<g>.+) by (?P<what>.+): (?P<k>.+) \((?P<v>[-\d,.]+)\)$")
-_ITEM = re.compile(r"^  (?P<k>.+?): (?P<v>-?[\d,]+(?:\.\d+)?) (?:total .+?|row count)"
+_ITEM = re.compile(r"^  (?P<k>.+?): (?P<v>-?[\d,]+(?:\.\d+)?) (?:total .+?|average .+?|row count)"
                    r"(?:, (?P<u>-?[\d,]+(?:\.\d+)?) (?P<un>.+))?$")
 _RATE_ITEM = re.compile(r"^  (?P<k>.+?): (?P<v>[\d.]+)% (?P<label>\S+) \((?P<n>\d+) of (?P<t>\d+)\)$")
 
@@ -56,7 +57,7 @@ def parse_breakdowns(text: str) -> list[Breakdown]:
         if m:
 
             cur = Breakdown(group=m.group("g"), what=m.group("what"),
-                            kind="total" if m.group("m") else "count", measure=m.group("m"))
+                            kind=m.group("agg") or "count", measure=m.group("m"))
             out.append(cur)
             continue
         m = _RATE_SECTION.match(line.strip())
@@ -95,12 +96,13 @@ def parse_numeric(text: str) -> dict[str, dict[str, str]]:
     return out
 
 
-def _num(text: str) -> str:
-    """'1200.00' -> '1,200'; '2483.87' -> '2,483.87' (same value, easier to read)."""
-    from agents.tools import fmt_num
+def _num(text: str, column: Optional[str] = None) -> str:
+    """'1200.00' -> '1,200' ('1,200.00' for a money-like column); same value,
+    easier to read."""
+    from agents.tools import fmt_value
 
     try:
-        return fmt_num(float(text.replace(",", "")))
+        return fmt_value(float(text.replace(",", "")), column)
     except ValueError:
         return text
 
@@ -190,7 +192,8 @@ def scout_answer(question: str, report: str) -> str:
             else:
                 ans = "There are no missing values (0 missing cells)."
     if ans is None:
-        ans = f"The data quality score is {p.score}."
+        size = f" for {p.rows} rows and {p.cols} columns" if p.rows and p.cols else ""
+        ans = f"The data quality score is {p.score}{size}."
     return "\n".join([f"Answer: {ans}", *scout_bullets(p)])
 
 
@@ -331,10 +334,10 @@ def stats_answer(question: str, roles: dict, texts: list[str]) -> str:
                                   (("mean", "average", "avg"), "mean", "average"),
                                   (("total", "sum", "overall"), "total", "total")):
             if q & set(keys):
-                return f"Answer: The {label} {measure} is {_num(s[stat])}."
+                return f"Answer: The {label} {measure} is {_num(s[stat], measure)}."
         if "median" in q:
             return (f"Answer: The median isn't computed by the tools; the average {measure} "
-                    f"is {_num(s['mean'])}.")
+                    f"is {_num(s['mean'], measure)}.")
     # 5. size
     rows, cols = field_value(joined, "Rows"), field_value(joined, "Columns")
     if "rows" in q or "row" in q or "columns" in q or "column" in q:
@@ -349,7 +352,7 @@ def stats_answer(question: str, roles: dict, texts: list[str]) -> str:
             if b.group == group:
                 return "\n".join([f"Answer: {_breakdown_answer(b, low)}", *_bullets_for(b)])
     # fallback
-    lines = ["Answer: I couldn't match this question to one figure with the offline rules; "
+    lines = ["Answer: I couldn't match this question to a single figure in the data; "
              "the main figures are below."]
     if breakdowns:
         lines += _bullets_for(breakdowns[0])
@@ -403,7 +406,8 @@ def writer_summary(handoffs: str) -> str:
     score = kv.get("quality score")
     flags = [line[len("- quality flag: "):] for line in handoffs.splitlines()
              if line.startswith("- quality flag: ") and "no major" not in line]
-    tops = re.findall(r"^- (total .+?|row count|.+? = .+? rate) by (.+?) \(top: (.+?)\):\n  - \3: (.+)$",
+    tops = re.findall(r"^- (total .+?|average .+?|row count|.+? = .+? rate) by (.+?) \(top: (.+?)\):"
+                      r"\n  - \3: (.+)$",
                       handoffs, re.M)
     findings = []
     for what, group, top, value in tops[:2]:

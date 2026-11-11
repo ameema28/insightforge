@@ -26,6 +26,7 @@ from google.adk.events import Event, EventActions
 from google.adk.utils.context_utils import Aclosing
 from google.genai import types
 
+from agents.answers import compose, headline, not_available, tidy
 from agents.columns import file_roles
 from agents.handoff import analyst_handoff, scout_handoff
 from agents.pipeline_prompts import TASKS, tasks_for
@@ -96,14 +97,22 @@ class InsightForgeFlow(BaseAgent):
 
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
         started = time.perf_counter()
-        route = self.route(ctx)
+        roles = file_roles(ctx.session.state.get("file_path"))
+        question = question_of(ctx)
+        route = route_question(question, roles.get("columns", []), roles)
         info = route.as_dict()
+        # A4: the column this question needs doesn't exist -> say so, run nothing
+        missing = not_available(route.intent, question, roles) if route.agents else None
+        if missing:
+            info["agents"], info["unavailable"] = [], True
         info["ms"] = int(round((time.perf_counter() - started) * 1000))
         yield state_event(self.name, ctx.invocation_id,
                           {"route": info, **tasks_for(route.intent)})
-        if not route.agents:
-            check = {**verify(SCOPE_REPLY, []).as_dict(), "retried": False, "ms": 0}
-            yield say(self.name, ctx.invocation_id, SCOPE_REPLY, {"answer_check": check})
+        if not route.agents or missing:
+            text = missing or SCOPE_REPLY
+            check = {**verify(text, []).as_dict(), "retried": False, "ms": 0}
+            yield say(self.name, ctx.invocation_id, text,
+                      {"answer_check": check, "final_answer": text})
             return
         seen: dict = {}
         reply: dict = {}
@@ -115,25 +124,48 @@ class InsightForgeFlow(BaseAgent):
             if handoff:
                 yield state_event(self.name, ctx.invocation_id, handoff)
 
-        # Verifier: every figure in the final answer must be in the tool outputs.
-        question = question_of(ctx)
+        # A1: the headline is computed from the tool results (live and offline);
+        # the final agent's text goes below it. A summary keeps its own headline.
+        def get(key):
+            return seen.get(key, ctx.session.state.get(key))
+
+        evidence = self.evidence(seen, ctx)
+        head, extra = headline(route.intent, question, (get("scout_result") or {}).get("roles")
+                               or roles, evidence, ctx.session.state.get("file_path"),
+                               ctx.session.state.get("file_name"),
+                               (get("analyst_result") or {}).get("chart"))
+        evidence = [*extra, *evidence]
+
+        def final_text(r: dict) -> str:
+            said = r.get("text", "")
+            return compose(head, said) if head is not None else tidy(said)
+
+        # Verifier: every figure must be in the tool outputs, and figures next
+        # to a group item must be that item's (A2).
         t0 = time.perf_counter()
-        check = verify(reply.get("text", ""), self.evidence(seen, ctx), question)
+        final = final_text(reply)
+        check = verify(final, evidence, question)
         spent = time.perf_counter() - t0
         retried = False
         if check.status == "unverified":
-            note = TASKS["verifier_feedback"].format(figures=", ".join(check.unmatched))
+            wrong = [f"{p} (belongs to another item)" for p in check.misattributed]
+            note = TASKS["verifier_feedback"].format(figures=", ".join([*check.unmatched, *wrong]))
             yield state_event(self.name, ctx.invocation_id, {"verifier_feedback": note})
             reply = {}
             async for event in self.run_agent(ctx, route.final_agent, seen, reply):
                 yield event
             retried = True
             t0 = time.perf_counter()
-            check = verify(reply.get("text", ""), self.evidence(seen, ctx), question)
+            final = final_text(reply)
+            check = verify(final, evidence, question)
             spent += time.perf_counter() - t0
         yield state_event(self.name, ctx.invocation_id, {
             "answer_check": {**check.as_dict(), "retried": retried,
+                             # A3: still failing after the one retry
+                             "unverifiable": retried and check.status == "unverified",
                              "ms": int(round(spent * 1000))},
+            "final_answer": final,
+            "evidence": [str(e) for e in evidence if isinstance(e, str)],
             "verifier_feedback": None})
 
     @staticmethod

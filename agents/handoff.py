@@ -27,7 +27,8 @@ from __future__ import annotations
 
 from typing import Optional
 
-from agents.tools import fmt_num
+from agents.columns import is_money
+from agents.tools import fmt_num, fmt_value, measure_label
 
 SCOUT_HEADER = "Data Scout findings (from the data_quality_report tool):"
 ANALYST_HEADER = "Analyst figures (from the analysis tools):"
@@ -66,10 +67,18 @@ def breakdown_lines(b: dict, limit: int = 16) -> list[str]:
         head = f"- {b['measure']} = {b.get('label', 'Yes')} rate by {b['group']} (top: {b.get('top')}):"
         items = [f"  - {k}: {v:.1f}%" for k, v in list(b["values"].items())[:limit]]
     else:
-        what = f"total {b['measure']}" if b["kind"] == "total" else "row count"
+        what = measure_label(b["measure"], b["kind"])
         head = f"- {what} by {b['group']} (top: {b.get('top')}):"
-        items = [f"  - {k}: {fmt_num(v)}" for k, v in list(b["values"].items())[:limit]]
+        items = [f"  - {k}: {fmt_value(v, b['measure'], b['kind'])}"
+                 for k, v in list(b["values"].items())[:limit]]
     return [head, *items]
+
+
+def _summary_value(col: str, v: float) -> str:
+    """min/max/total: whole numbers without decimals unless money-like (A5)."""
+    if not is_money(col) and abs(v - round(v)) < 1e-9:
+        return f"{v:.0f}"
+    return f"{v:.2f}"
 
 
 def analyst_handoff(r: Optional[dict]) -> str:
@@ -77,8 +86,9 @@ def analyst_handoff(r: Optional[dict]) -> str:
         return ""
     lines = [ANALYST_HEADER, f"- value column: {r.get('value_column') or 'none'}"]
     for col, s in (r.get("numeric") or {}).items():
-        lines.append(f"- {col}: mean={s['mean']:.2f}, min={s['min']:.2f}, max={s['max']:.2f}, "
-                     f"total={s['sum']:.2f}")
+        lines.append(f"- {col}: mean={s['mean']:.2f}, min={_summary_value(col, s['min'])}, "
+                     f"max={_summary_value(col, s['max'])}, "
+                     f"total={_summary_value(col, s['sum'])}")
     for b in r.get("breakdowns") or []:
         lines += breakdown_lines(b)
     chart = r.get("chart")
@@ -86,7 +96,7 @@ def analyst_handoff(r: Optional[dict]) -> str:
         lines.append(f"- chart shown: {chart['type']} chart of {chart.get('what') or chart.get('y')}"
                      f" by {chart['x']}")
         for k, v in list(chart.get("values", {}).items())[:16]:
-            lines.append(f"  - {k}: {fmt_num(v)}")
+            lines.append(f"  - {k}: {fmt_value(v, chart.get('y'), chart.get('kind', 'total'))}")
     return "\n".join(lines)
 
 

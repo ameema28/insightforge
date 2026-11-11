@@ -100,7 +100,9 @@ def test_dollar_amounts_escaped_and_chart_placeholder_hidden(monkeypatch):
     at.chat_input[0].set_value("Show revenue by region").run()
     msg = at.session_state["messages"][-1]
     assert r"East had \$1,200 and West \$3,400." in msg["content"]  # markdown export
-    assert "East had &#36;1,200 and West &#36;3,400." in msg["card"]["html"]  # HTML card
+    # the model's text sits under the computed headline (A1), `$` still escaped
+    assert r"East had \$1,200 and West \$3,400." in msg["card"]["rest"]
+    assert "$" not in msg["card"]["html"].replace("&#36;", "")
     assert pipeline_mod.CHART_PLACEHOLDER not in msg["content"] + msg["card"]["html"]
     st.cache_resource.clear()
 

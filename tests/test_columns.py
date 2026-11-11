@@ -89,7 +89,7 @@ def test_group_breakdown_errors_name_columns_not_reprs(sample_csv):
     assert "Available: Date, Product, Region, Revenue, Units" in out
     ok = group_breakdown(sample_csv, "region", "revenue")  # case-insensitive names
     assert ok.startswith("REGION-LEVEL BREAKDOWN (total Revenue)")
-    assert "Top Region by total Revenue: East (1,600)" in ok
+    assert "Top Region by total Revenue: East (1,600.00)" in ok
 
 
 def test_chart_choice_skips_ids_and_uses_value_column(sample_csv, messy_csv, churn, store):

@@ -44,7 +44,7 @@ def test_title_rows_above_header_are_skipped(title_rows_xlsx):
     assert len(df) == 5 and pd.api.types.is_numeric_dtype(df["Sales"])
     assert p["source"]["header_row"] == 4
     assert "Header found on row 4 (title rows above it were skipped)" in profile_to_text(p)
-    assert "Top Region by total Sales: North (1,230)" in analyze_csv(title_rows_xlsx)
+    assert "Top Region by total Sales: North (1,230.00)" in analyze_csv(title_rows_xlsx)
 
 
 def test_normal_excel_header_is_not_moved(tmp_path):

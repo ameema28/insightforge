@@ -68,7 +68,8 @@ def test_final_reply_starts_with_one_answer_line(pipe, files, name, question):
     final = result.sections[-1][1]
     assert final.startswith("Answer: "), final
     assert final.count("Answer:") == 1
-    assert result.sections[-1][0] == result.route["agents"][-1]
+    # a question the file can't answer (A4) is answered by the router, no agent runs
+    assert result.sections[-1][0] == (result.route["agents"] or ["router"])[-1]
     # only the final agent writes an Answer line
     assert all("Answer:" not in t for _, t in result.sections[:-1])
 

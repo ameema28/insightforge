@@ -125,7 +125,7 @@ def test_server_error_falls_back_to_labelled_offline_answer(monkeypatch):
     msg = _live_app(monkeypatch, _server_error())
     assert "The live model didn't respond (ServerError)" in msg["content"]
     assert "**offline demo mode**" in msg["content"]
-    assert "East has the highest total Revenue (1,600)." in msg["card"]["html"]
+    assert "East has the highest total Revenue (1,600.00)." in msg["card"]["html"]
     st.cache_resource.clear()
 
 
@@ -134,7 +134,7 @@ def test_any_live_exception_falls_back_to_labelled_offline_answer(monkeypatch):
     msg = _live_app(monkeypatch, RuntimeError("bug"))
     assert "Error" not in msg["content"]
     assert msg["content"].startswith(INTERNAL_NOTE)
-    assert "East has the highest total Revenue (1,600)." in msg["card"]["html"]
+    assert "East has the highest total Revenue (1,600.00)." in msg["card"]["html"]
     st.cache_resource.clear()
 
 
