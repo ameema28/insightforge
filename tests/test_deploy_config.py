@@ -9,7 +9,7 @@ from streamlit import config
 DOCKERFILE = Path(__file__).parent.parent / "dockerfile"
 
 EXPECTED = {
-    "client.toolbarMode": "viewer",          # no developer toolbar / Deploy button
+    "client.toolbarMode": "minimal",         # no app menu: no Deploy button, no theme picker
     "client.showErrorDetails": "none",       # no tracebacks shown to visitors
     "server.fileWatcherType": "none",
     "logger.hideWelcomeMessage": "true",     # no URL banner / public-IP lookup

@@ -44,6 +44,7 @@ CSS = """
 }
 .if-hero h1 { margin: 0; font-size: 1.7rem; letter-spacing: .3px; color: #ffffff; }
 .if-hero p  { margin: 6px 0 0; opacity: .88; font-size: .95rem; color: #ffffff; }
+.if-hero .if-short { display: none; }
 .if-pill {
     display: inline-block; background: rgba(255,255,255,.16); color: #ffffff;
     border-radius: 999px; padding: 3px 12px; margin-right: 8px; font-size: .78rem;
@@ -77,9 +78,21 @@ CSS = """
     .if-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .if-metric { padding: 6px 10px; }
     .if-metric .v { font-size: 1.1rem; }
-    /* example questions: one row that scrolls sideways instead of a tall stack */
-    .st-key-if_examples { flex-wrap: nowrap !important; overflow-x: auto; padding-bottom: 4px; }
-    .st-key-if_examples > div { flex: 0 0 auto !important; width: auto !important; }
+    /* E3: a one-line tagline only, so the buttons and the chat fit without scrolling */
+    .if-hero .if-long { display: none; }
+    .if-hero .if-short { display: block; white-space: nowrap; overflow: hidden;
+                         text-overflow: ellipsis; }
+    /* example questions: one row that scrolls sideways instead of a tall stack.
+       E2: the row starts at its first button. A centred or stretched flex row
+       that overflows is clipped on the LEFT (unreachable by scrolling), so the
+       row is pinned to the start, kept to the screen width, and scrolls. */
+    .st-key-if_examples { flex-wrap: nowrap !important; overflow-x: auto; padding-bottom: 4px;
+                          justify-content: flex-start !important; width: 100% !important;
+                          max-width: 100% !important; min-width: 0 !important;
+                          margin-left: 0 !important; scroll-padding-left: 0;
+                          -webkit-overflow-scrolling: touch; }
+    .st-key-if_examples > div { flex: 0 0 auto !important; width: auto !important;
+                                margin-left: 0 !important; }
     .st-key-if_examples button { white-space: nowrap; }
 }
 </style>

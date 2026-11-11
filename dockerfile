@@ -29,7 +29,8 @@ EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
     CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:%s/_stcore/health' % os.environ.get('PORT', '8080'), timeout=4)" || exit 1
 
-# Visitor-facing flags: no developer toolbar / Deploy button, no tracebacks in
+# Visitor-facing flags: no app menu (toolbarMode=minimal: no developer toolbar,
+# Deploy button or theme picker; the theme is locked to dark), no tracebacks in
 # the browser, no file watcher, and no startup URL banner (which in headless
 # mode also looks up the public IP via an outbound HTTP request).
-CMD ["sh", "-c", "exec streamlit run app.py --server.port=${PORT:-8080} --server.address=0.0.0.0 --server.headless=true --server.maxUploadSize=${MAX_UPLOAD_MB:-10} --browser.gatherUsageStats=false --client.toolbarMode=viewer --client.showErrorDetails=none --server.fileWatcherType=none --logger.hideWelcomeMessage=true"]
+CMD ["sh", "-c", "exec streamlit run app.py --server.port=${PORT:-8080} --server.address=0.0.0.0 --server.headless=true --server.maxUploadSize=${MAX_UPLOAD_MB:-10} --browser.gatherUsageStats=false --client.toolbarMode=minimal --client.showErrorDetails=none --server.fileWatcherType=none --logger.hideWelcomeMessage=true"]

@@ -10,6 +10,7 @@ import os
 import re
 import tempfile
 from pathlib import Path
+from typing import Optional
 
 DEFAULT_GEMINI_MODEL = "gemini-3.5-flash-lite"
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -88,13 +89,18 @@ def max_question_chars() -> int:
     return get_int("MAX_QUESTION_CHARS", 500)
 
 
-def rate_limit_per_min() -> int:
+RATE_LIMIT_DEFAULTS = {"offline": 10, "live": 3}
+
+
+def rate_limit_per_min(mode: Optional[str] = None) -> int:
     """Questions per browser session per minute (RATE_LIMIT_PER_MIN).
 
-    New browser sessions start fresh, so this alone does not stop a determined
-    visitor; the global caps below are the real protection.
+    Default by mode (E5): 10 in offline mode (no model calls), 3 in live mode.
+    RATE_LIMIT_PER_MIN overrides both. New browser sessions start fresh, so
+    this alone does not stop a determined visitor; the global caps below are
+    the real protection.
     """
-    return get_int("RATE_LIMIT_PER_MIN", 3)
+    return get_int("RATE_LIMIT_PER_MIN", RATE_LIMIT_DEFAULTS.get(mode or get_mode(), 3))
 
 
 def global_llm_calls_per_min() -> int:

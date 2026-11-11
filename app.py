@@ -33,6 +33,7 @@ from agents.settings import (
     max_question_chars,
     max_rows,
     max_upload_mb,
+    rate_limit_per_min,
     session_ttl_seconds,
     upload_ttl_seconds,
 )
@@ -194,6 +195,7 @@ HERO_LIVE = (
     "Google ADK agents each question needs (Data Scout, Analyst, Report Writer), "
     "powered by Gemini, and every figure in the answer is checked against the tool output."
 )
+HERO_SHORT = "Ask your data questions; every figure is checked."  # phones (E3)
 HERO_OFFLINE = (
     "Ask questions about messy business data. The same routed ADK pipeline (Data Scout, "
     "Analyst, Report Writer) runs with deterministic stand-ins: pandas computations and "
@@ -206,7 +208,8 @@ def render_hero() -> None:
         f"""
         <div class="if-hero">
           <h1>🔍 InsightForge</h1>
-          <p>{HERO_LIVE if MODE == "live" else HERO_OFFLINE}</p>
+          <p class="if-long">{HERO_LIVE if MODE == "live" else HERO_OFFLINE}</p>
+          <p class="if-short">{HERO_SHORT}</p>
           <div class="if-pills" style="margin-top:10px">
             <span class="if-pill">Google ADK</span>
             <span class="if-pill">Routed agents</span>
@@ -371,7 +374,8 @@ def process_prompt(prompt: str) -> None:
                   "check": "injection", "mode": MODE, "session": session_hash(st.session_state.session_id)})
         add_assistant(f"🛡️ {INJECTION_REPLY}")
         return
-    allowed, limit_msg = rate_limiter.check(st.session_state.session_id)
+    allowed, limit_msg = rate_limiter.check(st.session_state.session_id,
+                                            limit=rate_limit_per_min(MODE))
     if not allowed:
         add_assistant(f"⏳ {limit_msg}")
         return

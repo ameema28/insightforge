@@ -34,8 +34,12 @@ def test_question_length_limit():
     assert not ok and "under 500 characters" in msg
 
 
-def test_default_per_session_limit_is_3_per_minute():
-    assert rate_limiter.max_requests == 3 and rate_limiter.window_seconds == 60
+def test_default_per_session_limit_follows_the_mode():
+    # E5: 10/min offline (tests run with no key), 3/min live
+    from agents.settings import rate_limit_per_min
+
+    assert rate_limiter.max_requests == rate_limit_per_min() and rate_limiter.window_seconds == 60
+    assert rate_limit_per_min("live") == 3 and rate_limit_per_min("offline") == 10
 
 
 def test_per_session_rate_limit_and_window():
@@ -171,10 +175,9 @@ def test_fresh_app_offline_answers_three_questions_in_a_row(monkeypatch):
     assert "busy" not in md and "model calls per minute" not in md
     assert md.count("**Answer:**") == 0 and md.count('class="if-card"') == 3
     assert len(at.get("imgs")) == 1
-    # the per-session limit (3/min) still applies, with a plain message
+    # offline mode allows 10 per minute (E5), so a 4th question is answered
     md = _ask(at, "How many columns?")
-    assert "You've asked 3 questions in the last minute" in md
-    assert md.count("**Data Scout**") == 3 and "model" not in _last_answer(at)
+    assert "questions in the last minute" not in md and md.count("**Data Scout**") == 4
     st.cache_resource.clear()
 
 

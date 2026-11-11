@@ -1,6 +1,6 @@
-# InsightForge UI theme. Dark is the default (it matches the hero banner);
-# visitors can still switch to light in the app menu, and every custom
-# element in ui_helpers.CSS uses translucent colours so both stay readable.
+# InsightForge UI theme: locked to dark (it matches the hero banner).
+# Every custom element in ui_helpers.CSS still uses translucent colours, so a
+# browser that forces light mode stays readable.
 [theme]
 base = "dark"
 primaryColor = "#2c8cba"
@@ -8,3 +8,8 @@ backgroundColor = "#0e1419"
 secondaryBackgroundColor = "#17212b"
 textColor = "#e6edf3"
 font = "sans serif"
+
+# "minimal" hides the app menu (and with it the theme picker, print and
+# record options); Streamlit 1.58 has no option to hide only the theme picker.
+[client]
+toolbarMode = "minimal"

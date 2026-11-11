@@ -9,7 +9,7 @@ and output sanitization.
 import re
 import threading
 import time
-from typing import Tuple
+from typing import Optional, Tuple
 
 
 class PromptInjectionGuardrail:
@@ -92,14 +92,16 @@ class RateLimiter:
         for s in idle:
             del self.requests[s]
 
-    def check(self, session_id: str) -> Tuple[bool, str]:
+    def check(self, session_id: str, limit: Optional[int] = None) -> Tuple[bool, str]:
         """
-        Check if session is within rate limit.
+        Check if session is within rate limit (`limit` overrides max_requests
+        for this call, e.g. a different limit per mode).
 
         Returns:
             (allowed, message) - allowed is True if within limit,
             False with message if exceeded.
         """
+        max_requests = self.max_requests if limit is None else limit
         now = self._clock()
         self._prune_idle(now)
 
@@ -112,11 +114,11 @@ class RateLimiter:
             if now - ts < self.window_seconds
         ]
 
-        if len(self.requests[session_id]) >= self.max_requests:
+        if len(self.requests[session_id]) >= max_requests:
             window = ("minute" if self.window_seconds == 60
                       else f"{self.window_seconds:g} seconds")
-            noun = "question" if self.max_requests == 1 else "questions"
-            return False, (f"You've asked {self.max_requests} {noun} in the last {window}. "
+            noun = "question" if max_requests == 1 else "questions"
+            return False, (f"You've asked {max_requests} {noun} in the last {window}. "
                            "Please wait a moment and try again.")
 
         self.requests[session_id].append(now)
