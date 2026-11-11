@@ -22,6 +22,7 @@ load_dotenv()
 
 import streamlit as st
 from agents.columns import file_roles
+from agents.models import failure_note, is_model_failure
 from agents.offline_llm import OFFLINE_LABEL
 from agents.pipeline import CHART_PLACEHOLDER, make_pipeline
 from agents.settings import (
@@ -380,14 +381,22 @@ def process_prompt(prompt: str) -> None:
         add_assistant("Your uploaded file has expired. Please upload it again or pick a sample.")
         return
     note = ""
+    name = st.session_state.file_name
     with st.spinner("Routing the question and running the agents it needs..."):
         try:
             try:
-                result = pipeline.run(sid, prompt, fp, st.session_state.file_name)
+                result = pipeline.run(sid, prompt, fp, name)
             except BudgetExceeded as e:
                 # Live budget used up: answer this question offline, labelled.
                 note = fallback_note(e)
-                result = get_offline_pipeline().run(sid, prompt, fp, st.session_state.file_name)
+                result = get_offline_pipeline().run(sid, prompt, fp, name)
+            except Exception as e:
+                # Live model failed (quota, server error after one retry, timeout):
+                # answer offline, labelled. Anything else is a real error.
+                if MODE != "live" or not is_model_failure(e):
+                    raise
+                note = failure_note(e)
+                result = get_offline_pipeline().run(sid, prompt, fp, name)
         except Exception as e:
             add_assistant(f"Error: the pipeline failed ({type(e).__name__}).")
             return

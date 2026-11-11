@@ -65,23 +65,26 @@ IMAGE_PREFIX = "data:image/png;base64,"
 CHART_PLACEHOLDER = "Chart generated and shown to the user. (Image omitted from model context.)"
 
 
-def build_pipeline(models: Optional[dict[str, Any]] = None) -> InsightForgeFlow:
+def build_pipeline(models: Optional[dict[str, Any]] = None,
+                   request_config: Optional[Any] = None) -> InsightForgeFlow:
     """Build a fresh routed pipeline (Scout, Analyst, Writer as sub-agents).
 
     `models` maps agent name to a model (a model name or an ADK BaseLlm);
-    missing entries use the configured Gemini model.
+    missing entries use the configured Gemini model. `request_config` (a
+    GenerateContentConfig, e.g. with a timeout) is given to every agent.
     """
     m = models or {}
+    extra = {"generate_content_config": request_config} if request_config is not None else {}
     return InsightForgeFlow(
         name=FLOW_NAME,
         sub_agents=[
-            build_data_scout(m.get("data_scout"), PIPELINE_SUFFIX["data_scout"]),
+            build_data_scout(m.get("data_scout"), PIPELINE_SUFFIX["data_scout"], **extra),
             build_analyst(m.get("analyst"), PIPELINE_SUFFIX["analyst"],
-                          extra_tools=[group_breakdown]),
+                          extra_tools=[group_breakdown], **extra),
             # The Writer reads the question and the earlier agents' findings
             # from session state (see agents/handoff.py), not the transcript.
             build_report_writer(m.get("report_writer"), PIPELINE_SUFFIX["report_writer"],
-                                include_contents="none"),
+                                include_contents="none", **extra),
         ],
     )
 
@@ -112,6 +115,11 @@ def make_pipeline(mode: Optional[str] = None, **kwargs: Any) -> "InsightForgePip
         from agents.offline_llm import offline_models
 
         kwargs["models"] = offline_models()
+    else:
+        from agents.models import live_models, request_config
+
+        kwargs.setdefault("models", live_models())
+        kwargs.setdefault("request_config", request_config())
     return InsightForgePipeline(mode=mode, **kwargs)
 
 
@@ -225,6 +233,7 @@ class InsightForgePipeline:
         plugins: Optional[list[BasePlugin]] = None,
         budget: Optional[GlobalLlmBudget] = None,
         mode: str = "live",
+        request_config: Optional[Any] = None,
     ) -> None:
         validate_limits()
         self.mode = mode
@@ -232,7 +241,7 @@ class InsightForgePipeline:
         self.trace = TracePlugin(mode)
         self.charts = ChartCapturePlugin()
         self.counter = CallCountPlugin()
-        self.agent = build_pipeline(models)
+        self.agent = build_pipeline(models, request_config)
         # Order matters: a plugin that returns a value stops later plugins for
         # that callback, so the tracer (always returns None) goes first, then
         # the chart plugin (replaces chart results), then the data-injection
@@ -308,8 +317,12 @@ class InsightForgePipeline:
             # run_async (not the sync Runner.run, which runs in a background
             # thread and swallows exceptions) so model/tool failures reach the
             # caller instead of silently producing a partial answer.
-            asyncio.run(self._run_events(session_id, question, file_path, name, result,
-                                         invocation_ids))
+            run = self._run_events(session_id, question, file_path, name, result, invocation_ids)
+            if self.mode == "live":
+                from agents.models import RUN_TIMEOUT_S
+
+                run = asyncio.wait_for(run, timeout=RUN_TIMEOUT_S)  # whole-question cap
+            asyncio.run(run)
         finally:
             result.llm_calls = sum(self.counter.pop(i) for i in invocation_ids)
             if token is not None:
