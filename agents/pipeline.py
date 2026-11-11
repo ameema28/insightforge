@@ -214,6 +214,8 @@ class PipelineResult:
     answer_check: dict = field(default_factory=dict)
     # final-agent replies replaced by the one verifier retry (agent, text)
     superseded: list[tuple[str, str]] = field(default_factory=list)
+    # tool outputs as the model saw them (redacted); in memory only, never logged
+    evidence: list[str] = field(default_factory=list)
 
     @property
     def text(self) -> str:
@@ -366,6 +368,8 @@ class InsightForgePipeline:
                     if result.sections[i][0] == final:
                         result.superseded.append(result.sections.pop(i))
                         break
+            if delta.get("evidence"):
+                result.evidence = [str(e) for e in delta["evidence"]]
             if delta.get("answer_check"):
                 result.answer_check = dict(delta["answer_check"])
                 # status only: never the figures or the answer text

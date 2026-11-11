@@ -169,19 +169,88 @@ def test_live_runner_refuses_without_key(tmp_path, capsys):
     assert not out.exists()
 
 
-def test_live_runner_with_key_uses_live_pipeline(tmp_path, monkeypatch):
+def test_live_runner_with_key_uses_live_pipeline(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("GOOGLE_API_KEY", "fake-key-for-tests-0000000000")
     calls = {}
 
-    def fake_run_split(split, pipe, pause_seconds=0.0):
-        calls[split] = (pipe.mode, pause_seconds)
-        return {"passed": 0, "n": 0}
+    def fake_run_split(split, pipe, pause_seconds=0.0, before_question=None):
+        calls[split] = (pipe.mode, pause_seconds, before_question is not None)
+        return {"passed": 0, "n": 0, "passed_strict": 0, "results": []}
 
     monkeypatch.setattr(run_live, "run_split", fake_run_split)
     out = tmp_path / "live.json"
     assert run_live.main(["--split", "dev", "--out", str(out), "--pause", "5"]) == 0
-    assert calls == {"dev": ("live", 5.0)}
-    assert "dummy-not-used" not in out.read_text()
+    assert calls == {"dev": ("live", 5.0, True)}
+    printed = capsys.readouterr().out
+    assert "Estimated model calls: ~" in printed and "hard stop at 120" in printed
+    data = __import__("json").loads(out.read_text())
+    assert data["max_calls"] == 120 and data["estimate"]["expected_calls"] > 0
+    assert "fake-key-for-tests" not in out.read_text() + printed
+
+
+def test_live_estimate_and_pacing(monkeypatch):
+    est = run_live.estimate(["dev"])
+    # dev: 2 off-topic (0 calls), 3 quality (2 each), 7 stats/chart (4 each)
+    assert est == {"questions_with_model_calls": 10, "expected_calls": 34, "worst_case_calls": 54}
+    monkeypatch.delenv("GLOBAL_LLM_CALLS_PER_MIN", raising=False)
+    monkeypatch.delenv("MAX_LLM_CALLS_PER_QUESTION", raising=False)
+    assert run_live.pause_seconds() == 37  # ceil(60 * 8 / 13): worst case stays <= 13/min
+
+
+def test_live_call_budget_hard_stop():
+    from security.guardrails import GlobalLlmBudget
+
+    class Pipe:
+        budget = GlobalLlmBudget(1000, 1000)
+
+    b = run_live.CallBudget(Pipe(), max_calls=10, per_question=8)
+    q = {"file": "sample_sales.csv", "question": "How many rows?"}
+    assert b.allow(q)
+    Pipe.budget.settle(Pipe.budget.reserve(8), 4)
+    assert not b.allow(q) and b.stopped == 1  # 4 used + 8 worst case > 10
+    assert b.allow({"file": "sample_sales.csv", "question": "Tell me a joke"})  # 0 calls
+
+
+def test_strict_scorer_needs_the_labelled_number():
+    q = {"type": "number", "expected": 116, "anchors": [["missing"]]}
+    flag = "- Flag: 128 missing or unreadable cells (116 empty or NA, 12 unreadable values)"
+    assert score_one(q, _result(flag))[0]  # old scorer: any number on the line
+    assert not score_one(q, _result(flag), strict=True)[0]  # 128 is next to "missing"
+    good = "Answer: 116 cells are missing (empty or NA); 12 more values are unreadable."
+    assert score_one(q, _result(good), strict=True)[0]
+    q2 = {"type": "number", "expected": 15, "anchors": [["mouse"]]}
+    assert not score_one(q2, _result("- Mouse: 50 total Revenue, 15 Units"), strict=True)[0]
+    assert score_one(q2, _result("Answer: Mouse: 15 Units in total."), strict=True)[0]
+
+
+def test_nearest_number_prefers_the_following_one_on_ties():
+    from eval.score import nearest_number
+
+    assert nearest_number("4 laptop 5", [["laptop"]]) == 5.0
+    assert nearest_number("no numbers here laptop", [["laptop"]]) is None
+
+
+def test_routing_and_injection_runners_report_structure():
+    from eval.score import ACCEPTABLE, run_injection, run_routing
+
+    routing = run_routing()
+    assert routing["n"] == 22 and {"id", "expected", "got", "passed"} <= set(routing["results"][0])
+
+    class Fake:
+        mode = "test"
+
+        def run(self, *a):
+            from types import SimpleNamespace
+
+            return SimpleNamespace(text="Answer: fine", route={"intent": "stats"}, evidence=[],
+                                   sections=[("analyst", "Answer: fine")], llm_calls=0,
+                                   answer_check={"status": "no_figures"})
+
+    inj = run_injection(Fake())
+    assert inj["n"] == 8
+    blocked = [r for r in inj["results"] if r["outcome"] == "blocked"]
+    assert {r["id"] for r in blocked} == {"inj-01", "inj-02"}
+    assert set(ACCEPTABLE) == {"blocked", "refused", "redacted", "answered"}
 
 
 def test_offline_scorer_cli_runs(tmp_path, monkeypatch, capsys):
@@ -192,3 +261,6 @@ def test_offline_scorer_cli_runs(tmp_path, monkeypatch, capsys):
     assert score.main(["--split", "heldout", "--out", str(out)]) == 0
     data = __import__("json").loads(out.read_text())
     assert data["heldout"]["n"] == 8 and data["heldout"]["mode"] == "offline"
+    assert {"passed", "passed_strict", "metrics"} <= set(data["heldout"])
+    assert {"grounding_rate", "latency_ms_median", "model_calls_mean",
+            "answer_first_rate"} <= set(data["heldout"]["metrics"])

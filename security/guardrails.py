@@ -227,6 +227,10 @@ class GlobalLlmBudget:
         with self._lock:
             return self._used(self._clock(), 60)
 
+    def used_last_day(self) -> int:
+        with self._lock:
+            return self._used(self._clock(), 86400)
+
 
 def check_question_length(text: str, max_chars: int) -> Tuple[bool, str]:
     if text is not None and len(text) > max_chars:
