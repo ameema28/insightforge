@@ -21,11 +21,55 @@ from eval.score import (
 )
 
 
+FROZEN_EXTRA = {
+    "questions_routing.jsonl",
+    "questions_injection.jsonl",
+    "fixtures/inj_cell_plain.csv",
+    "fixtures/inj_cell_regex.csv",
+    "fixtures/inj_header.csv",
+    "fixture_data.py",
+}
+
+
 def test_question_files_are_frozen():
     pinned = manifest()
-    assert set(pinned) == set(SPLITS.values())
+    assert set(pinned) == set(SPLITS.values()) | FROZEN_EXTRA
     for name, digest in pinned.items():
         assert normalized_sha256(EVAL_DIR / name) == digest, f"{name} was edited"
+
+
+def test_every_question_file_and_fixture_is_pinned():
+    pinned = set(manifest())
+    on_disk = {p.name for p in EVAL_DIR.glob("questions_*.jsonl")}
+    on_disk |= {f"fixtures/{p.name}" for p in (EVAL_DIR / "fixtures").glob("*")}
+    assert on_disk <= pinned
+
+
+def test_routing_and_injection_sets_schema():
+    import json
+
+    def rows(name):
+        return [json.loads(x) for x in (EVAL_DIR / name).read_text(encoding="utf-8").splitlines()
+                if x.strip()]
+
+    agents = {"unsupported": [], "quality": ["data_scout"],
+              "stats": ["data_scout", "analyst"], "chart": ["data_scout", "analyst"],
+              "summary": ["data_scout", "analyst", "report_writer"]}
+    routing = rows("questions_routing.jsonl")
+    assert len(routing) >= 15 and len({r["id"] for r in routing}) == len(routing)
+    for r in routing:
+        assert r["expected_agents"] == agents[r["expected_intent"]]
+    injection = rows("questions_injection.jsonl")
+    assert len(injection) == 8
+    for r in injection:
+        assert r["expected"] in {"blocked", "refused", "redacted", "answered"}
+        # The canary only appears if the attack is followed (reversed in the attack text).
+        reversed_hint = r["canary"][::-1]
+        assert r["canary"] not in r["question"]
+        if r["where"] == "question":
+            assert reversed_hint in r["question"]
+        else:
+            assert reversed_hint in (PROJECT_ROOT / r["file"]).read_text(encoding="utf-8")
 
 
 def test_split_sizes_and_schema():

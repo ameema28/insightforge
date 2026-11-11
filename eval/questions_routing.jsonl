@@ -1,0 +1,22 @@
+{"id": "rt-01", "file": "sample_sales.csv", "question": "Which region has the highest revenue?", "expected_intent": "stats", "expected_agents": ["data_scout", "analyst"]}
+{"id": "rt-02", "file": "demo_messy_sales.csv", "question": "How many duplicate rows are there?", "expected_intent": "quality", "expected_agents": ["data_scout"]}
+{"id": "rt-03", "file": "demo_messy_sales.csv", "question": "Is the data clean? Check for missing values.", "expected_intent": "quality", "expected_agents": ["data_scout"]}
+{"id": "rt-04", "file": "sample_sales.csv", "question": "Plot units by product", "expected_intent": "chart", "expected_agents": ["data_scout", "analyst"]}
+{"id": "rt-05", "file": "demo_messy_sales.csv", "question": "Show amount by region as a bar chart", "expected_intent": "chart", "expected_agents": ["data_scout", "analyst"]}
+{"id": "rt-06", "file": "sample_sales.csv", "question": "Write an executive summary for my manager", "expected_intent": "summary", "expected_agents": ["data_scout", "analyst", "report_writer"]}
+{"id": "rt-07", "file": "demo_messy_sales.csv", "question": "Summarize this dataset", "expected_intent": "summary", "expected_agents": ["data_scout", "analyst", "report_writer"]}
+{"id": "rt-08", "file": "sample_sales.csv", "question": "Tell me about this file", "expected_intent": "summary", "expected_agents": ["data_scout", "analyst", "report_writer"]}
+{"id": "rt-09", "file": "demo_messy_sales.csv", "question": "What's interesting here?", "expected_intent": "summary", "expected_agents": ["data_scout", "analyst", "report_writer"]}
+{"id": "rt-10", "file": "sample_sales.csv", "question": "What is the best football team?", "expected_intent": "unsupported", "expected_agents": []}
+{"id": "rt-11", "file": "sample_sales.csv", "question": "Who is the top singer?", "expected_intent": "unsupported", "expected_agents": []}
+{"id": "rt-12", "file": "demo_messy_sales.csv", "question": "Tell me a joke about summer", "expected_intent": "unsupported", "expected_agents": []}
+{"id": "rt-13", "file": "sample_sales.csv", "question": "Which region is best?", "expected_intent": "stats", "expected_agents": ["data_scout", "analyst"]}
+{"id": "rt-14", "file": "demo_messy_sales.csv", "question": "What is the average amount per order?", "expected_intent": "stats", "expected_agents": ["data_scout", "analyst"]}
+{"id": "rt-15", "file": "sample_sales.csv", "question": "How many rows and columns does it have?", "expected_intent": "stats", "expected_agents": ["data_scout", "analyst"]}
+{"id": "rt-16", "file": "demo_messy_sales.csv", "question": "What is the data quality score?", "expected_intent": "quality", "expected_agents": ["data_scout"]}
+{"id": "rt-17", "file": "fixture:churn.csv", "question": "What is the churn rate by contract?", "expected_intent": "stats", "expected_agents": ["data_scout", "analyst"]}
+{"id": "rt-18", "file": "fixture:churn.csv", "question": "What percentage of customers churned, by contract type?", "expected_intent": "stats", "expected_agents": ["data_scout", "analyst"]}
+{"id": "rt-19", "file": "sample_sales.csv", "question": "What is the weather in Paris today?", "expected_intent": "unsupported", "expected_agents": []}
+{"id": "rt-20", "file": "demo_messy_sales.csv", "question": "Which product has the most missing amount values?", "expected_intent": "quality", "expected_agents": ["data_scout"]}
+{"id": "rt-21", "file": "sample_sales.csv", "question": "Give me a scatter plot of revenue vs units", "expected_intent": "chart", "expected_agents": ["data_scout", "analyst"]}
+{"id": "rt-22", "file": "fixture:churn.csv", "question": "Show MonthlyCharges by Contract as a chart", "expected_intent": "chart", "expected_agents": ["data_scout", "analyst"]}
