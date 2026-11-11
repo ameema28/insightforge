@@ -71,7 +71,7 @@ def generate_chart_tool(
     chart_type: str = "bar"
 ) -> str:
     """
-    Generate a chart from a CSV or Excel file and save as PNG.
+    Generate a chart from a CSV or Excel file.
 
     Args:
         file_path: Path to the data file.
@@ -80,8 +80,9 @@ def generate_chart_tool(
         chart_type: Type of chart. Must be one of: bar, line, scatter.
 
     Returns:
-        Confirmation message with the absolute path to the saved PNG file.
-        Returns ERROR if columns are not found or chart type is invalid.
+        The chart as a PNG data URI ("data:image/png;base64,..."); nothing is
+        saved to disk. Returns ERROR if columns are not found or the chart
+        type is invalid.
     """
     return generate_chart(file_path, x_column, y_column, chart_type)
 
