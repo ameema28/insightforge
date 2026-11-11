@@ -173,6 +173,26 @@ def test_no_chart_axis(tmp_path):
     assert NOT_AVAILABLE_PREFIX in r.sections[-1][1] and not r.images
 
 
+@pytest.mark.parametrize("question", ["What is the data quality of this file?",
+                                      "Which region has the highest revenue?"])
+def test_unreadable_file_says_so_plainly(tmp_path, monkeypatch, sample_csv, question):
+    """A tool error (here: a file outside the data folders) gives a plain
+    'could not be read' answer, not a parsed-error headline or the scope reply."""
+    import shutil
+
+    from security.output_checks import check_output
+
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    path = shutil.copy(sample_csv, outside / "s.csv")
+    monkeypatch.setenv("INSIGHTFORGE_DATA_ROOTS", str(tmp_path / "allowed"))
+    r = OFFLINE.run("s", question, str(path))
+    final = r.sections[-1][1]
+    assert final.startswith("Answer: The file could not be read: Access denied"), final
+    assert str(outside) not in final  # path-free
+    assert check_output(final, r.answer_check, ["Region"])[1].replaced is None
+
+
 def test_answerable_questions_are_not_blocked(sample_csv):
     roles = column_roles(pd.read_csv(sample_csv))
     for q in ("Which region has the highest revenue?", "What is the total revenue?",

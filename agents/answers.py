@@ -97,6 +97,18 @@ def _run_tool(fn, file_path: str, file_name: Optional[str], **args) -> str:
     return injection_guardrail.redact(out)[0]
 
 
+TOOL_ERRORS = ("SECURITY_ERROR", "PROCESSING_ERROR", "ERROR")
+READ_FAILED = "The file could not be read"
+
+
+def _failed(text: Optional[str]) -> Optional[str]:
+    """'The file could not be read: <tool message>' when a tool output is an error."""
+    if text and text.startswith(TOOL_ERRORS):
+        reason = text.split(":", 1)[1].strip() if ":" in text else text
+        return f"{READ_FAILED}: {reason.splitlines()[0] if reason else 'unknown error'}"
+    return None
+
+
 def _first_line(reply: str) -> str:
     first = (reply or "").strip().splitlines()[0] if (reply or "").strip() else ""
     return re.sub(r"^Answer:\s*", "", first).strip()
@@ -117,12 +129,16 @@ def headline(intent: str, question: str, roles: dict, evidence, file_path: str,
         report = report_text(evidence)
         if report is None:
             report = _run_tool(tools.data_quality_report, file_path, file_name)
+            if _failed(report):
+                return _failed(report), extra
             extra.append(report)
         return _first_line(oa.scout_answer(question, report)), extra
     if intent == "stats":
         texts = analysis_texts(evidence)
         if not any(t.startswith("DATA SCOUT REPORT\n") for t in texts):
             computed = _run_tool(tools.analyze_csv, file_path, file_name)
+            if _failed(computed):
+                return _failed(computed), extra
             extra.append(computed)
             texts = [computed, *texts]
         plan = oa.stats_plan(question, roles, "\n".join(texts))

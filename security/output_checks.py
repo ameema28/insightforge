@@ -70,14 +70,14 @@ def in_scope(answer: str, columns: Iterable[str], values: Iterable[str],
              figures_ok: bool) -> bool:
     """The answer mentions a column or value of the loaded file, or carries a
     verified figure from this question's tool outputs, or is a standard reply."""
-    from agents.answers import NOT_AVAILABLE_PREFIX
+    from agents.answers import NOT_AVAILABLE_PREFIX, READ_FAILED
     from agents.columns import words
 
     text = (answer or "").strip()
     if any(text.startswith(r) or text == r for r in standard_replies()):
         return True
-    if text.startswith(f"Answer: {NOT_AVAILABLE_PREFIX}"):
-        return True
+    if text.startswith((f"Answer: {NOT_AVAILABLE_PREFIX}", f"Answer: {READ_FAILED}")):
+        return True  # plain "can't answer" replies are always shown
     if figures_ok:
         return True
     spaced = " " + " ".join(words(text)) + " "
