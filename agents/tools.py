@@ -1,17 +1,28 @@
 """
-Enhanced InsightForge Data Tools
+InsightForge data tools (plain Python; used by the ADK agents and the MCP server).
 
-Adds product-level and region-level aggregation.
-Compatible with Pylance strict type checking.
+- data_quality_report: robust loader + 0-100 quality score for any table.
+- analyze_csv: row/column counts, missing values, a numeric summary of the
+  measure columns, and totals (or counts, or yes-rates) by the best group
+  columns. Column roles come from agents/columns.py (no hard-coded schema).
+- group_breakdown: one breakdown for a chosen group column and measure.
+- generate_chart: bar/line/scatter chart as a base64 PNG data URI.
+
+Every message names the file only, never a server folder.
 """
 import os
 import re
-import pandas as pd
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
+import pandas as pd
+
+from agents import columns as colroles
 
 TABLE_EXTENSIONS = (".csv", ".xlsx")
 PROFILE_EXTENSIONS = (".csv", ".tsv", ".txt", ".xlsx")
+MAX_BARS = 15  # bars shown in a chart / items in a breakdown; the rest go to "Other"
+CHART_TYPES = ("bar", "line", "scatter")
+COUNT_WORDS = ("", "count", "rows", "row count", "number of rows")
 
 
 def _inside_allowed_roots(path: str) -> bool:
@@ -77,6 +88,18 @@ def _redact_pii(text: str) -> str:
     return text
 
 
+_ABS_PATH_RE = re.compile(r"(?:[A-Za-z]:)?(?:[\\/][^\\/\s'\"]+)+[\\/]([^\\/\s'\"]+)")
+
+
+def safe_error(error: Exception, abs_path: Optional[str] = None) -> str:
+    """Error text with server folders removed: only file names remain."""
+    text = str(error)
+    if abs_path:
+        text = text.replace(abs_path, os.path.basename(abs_path))
+        text = text.replace(os.path.dirname(abs_path), "")
+    return _ABS_PATH_RE.sub(r"\1", text)
+
+
 def _robust_read(abs_path: str):
     """Read CSV/TSV/Excel with encoding + delimiter auto-detection.
 
@@ -94,64 +117,98 @@ def _robust_read(abs_path: str):
         return _pd.read_csv(abs_path, sep=None, engine="python")
 
 
-def _get_product_breakdown(df: pd.DataFrame) -> str:
-    """Generate product-level revenue and units breakdown."""
-    if 'Product' not in df.columns or 'Revenue' not in df.columns:
+# --------------------------------------------------------------------------- #
+# Formatting and breakdowns
+# --------------------------------------------------------------------------- #
+def fmt_num(value: float) -> str:
+    """1600 -> '1,600'; 2483.874 -> '2,483.87' (thousands commas, no currency)."""
+    v = float(value)
+    return f"{v:,.0f}" if abs(v - round(v)) < 1e-9 else f"{v:,.2f}"
+
+
+def find_column(df: pd.DataFrame, name: str) -> Optional[str]:
+    """Exact column name, else case/space-insensitive match."""
+    if name in df.columns:
+        return name
+    key = " ".join(colroles.words(name))
+    for c in df.columns:
+        if " ".join(colroles.words(c)) == key or str(c).strip().casefold() == name.strip().casefold():
+            return c
+    return None
+
+
+def _available(df: pd.DataFrame) -> str:
+    return ", ".join(str(c) for c in df.columns)
+
+
+def _cap(series: pd.Series, limit: int = MAX_BARS) -> pd.Series:
+    """Largest `limit` items, the rest summed into one 'Other (N more)' item."""
+    series = series.sort_values(ascending=False)
+    if len(series) <= limit:
+        return series
+    head, rest = series.iloc[:limit], series.iloc[limit:]
+    return pd.concat([head, pd.Series({f"Other ({len(rest)} more)": rest.sum()})])
+
+
+def breakdown_values(df: pd.DataFrame, group: str, measure: Optional[str]) -> Tuple[str, pd.Series]:
+    """(kind, values) for one group column: 'total' (sum of a numeric measure),
+    'rate' (share of 'yes' in a flag column, 0-100) or 'count' (rows)."""
+    g = df[group].astype("string")
+    if measure and colroles.is_flag(df[measure]):
+        pos = colroles.flag_positive(df[measure])
+        rates = pos.groupby(g).mean().dropna() * 100
+        return "rate", rates.sort_values(ascending=False)
+    if measure:
+        return "total", _cap(df[measure].groupby(g).sum())
+    return "count", _cap(g.value_counts())
+
+
+def breakdown_text(df: pd.DataFrame, group: str, measure: Optional[str]) -> str:
+    """One labelled breakdown section (plain text lines)."""
+    kind, vals = breakdown_values(df, group, measure)
+    if vals.empty:
         return ""
-
-    # Group by product and sum revenue
-    grouped = df.groupby('Product', as_index=False).agg({'Revenue': 'sum'})
-    # Sort by revenue descending using explicit boolean
-    grouped = grouped.sort_values(by='Revenue', ascending=False)  # type: ignore
-
-    lines: List[str] = ["\nPRODUCT-LEVEL BREAKDOWN", "-" * 30]
-    if len(grouped):
-        lines.append(f"  Top product by revenue: {grouped.iloc[0]['Product']}")
-
-    for idx in range(len(grouped)):
-        product_name = str(grouped.iloc[idx]['Product'])
-        revenue = float(grouped.iloc[idx]['Revenue'])
-
-        units_str = ""
-        if 'Units' in df.columns:
-            units_for_product = df[df['Product'] == product_name]['Units']
-            if len(units_for_product) > 0:
-                units_val = int(units_for_product.sum())
-                units_str = f", {units_val} units"
-
-        lines.append(f"  {product_name}: ${revenue:,.0f} revenue{units_str}")
-
+    top = vals.index[0]
+    if kind == "rate":
+        label = colroles.positive_label(df[measure])
+        g = df[group].astype("string")
+        pos = colroles.flag_positive(df[measure])
+        counts = pos.groupby(g).agg(["sum", "count"])
+        lines = [f"\nRATE BREAKDOWN: {measure} = {label} by {group}", "-" * 30,
+                 f"  Highest {measure} = {label} rate: {top} ({vals.iloc[0]:.1f}%)"]
+        for k, v in vals.items():
+            n_yes, n = int(counts.loc[k, "sum"]), int(counts.loc[k, "count"])
+            lines.append(f"  {k}: {v:.1f}% {label} ({n_yes} of {n})")
+        return "\n".join(lines)
+    what = f"total {measure}" if kind == "total" else "row count"
+    lines = [f"\n{str(group).upper()}-LEVEL BREAKDOWN ({what})", "-" * 30,
+             f"  Top {group} by {what}: {top} ({fmt_num(vals.iloc[0])})"]
+    units = colroles.role_column(df, "units")
+    for k, v in vals.items():
+        extra = ""
+        if (kind == "total" and units and units != measure and not str(k).startswith("Other (")
+                and pd.api.types.is_numeric_dtype(df[units])):
+            unit_total = df.loc[df[group].astype("string") == k, units].sum()
+            extra = f", {fmt_num(unit_total)} {units}"
+        lines.append(f"  {k}: {fmt_num(v)} {what}{extra}")
     return "\n".join(lines)
 
 
-def _get_region_breakdown(df: pd.DataFrame) -> str:
-    """Generate region-level revenue and units breakdown."""
-    if 'Region' not in df.columns or 'Revenue' not in df.columns:
-        return ""
-
-    grouped = df.groupby('Region', as_index=False).agg({'Revenue': 'sum'})
-    grouped = grouped.sort_values(by='Revenue', ascending=False)  # type: ignore
-
-    lines: List[str] = ["\nREGION-LEVEL BREAKDOWN", "-" * 30]
-    if len(grouped):
-        lines.append(f"  Top region by revenue: {grouped.iloc[0]['Region']}")
-
-    for idx in range(len(grouped)):
-        region_name = str(grouped.iloc[idx]['Region'])
-        revenue = float(grouped.iloc[idx]['Revenue'])
-
-        units_str = ""
-        if 'Units' in df.columns:
-            units_for_region = df[df['Region'] == region_name]['Units']
-            if len(units_for_region) > 0:
-                units_val = int(units_for_region.sum())
-                units_str = f", {units_val} units"
-
-        lines.append(f"  {region_name}: ${revenue:,.0f} revenue{units_str}")
-
-    return "\n".join(lines)
+def _default_rate_column(df: pd.DataFrame) -> Optional[str]:
+    """The flag column most likely to be an outcome (churn, returned, ...)."""
+    flags = colroles.flag_columns(df)
+    for word in ("churn", "churned", "returned", "cancelled", "canceled", "default",
+                 "fraud", "converted", "active"):
+        for c in flags:
+            if word in colroles.words(c):
+                return c
+    text_flags = [c for c in flags if not pd.api.types.is_numeric_dtype(df[c])]
+    return text_flags[-1] if text_flags else None
 
 
+# --------------------------------------------------------------------------- #
+# Tools
+# --------------------------------------------------------------------------- #
 def data_quality_report(file_path: str) -> str:
     """
     Robustly load a messy real-world CSV/TSV/Excel file and return a schema +
@@ -170,136 +227,208 @@ def data_quality_report(file_path: str) -> str:
     is_valid, error_msg = _validate_file_path(file_path, PROFILE_EXTENSIONS)
     if not is_valid:
         return f"SECURITY_ERROR: {error_msg}"
+    abs_path = os.path.abspath(file_path)
     try:
         from agents.data_loader import load_dataframe, profile_to_text
 
-        _df, profile = load_dataframe(file_path)
+        _df, profile = load_dataframe(abs_path)
         return _redact_pii(profile_to_text(profile))
     except ValueError as e:
-        return f"SECURITY_ERROR: {str(e)}"
+        return f"SECURITY_ERROR: {safe_error(e, abs_path)}"
     except Exception as e:
-        return f"PROCESSING_ERROR: {str(e)}"
+        return f"PROCESSING_ERROR: {safe_error(e, abs_path)}"
 
 
 def analyze_csv(file_path: str) -> str:
     """
-    Loads a CSV or Excel file and returns a structured summary.
+    Load a CSV or Excel file and return summary statistics: rows, columns,
+    missing values, mean/std/min/max/total of the measure columns, and totals
+    (or row counts, or yes-rates of a flag column) by the main group columns.
+    ID-like columns are never treated as measures or groups.
     """
     is_valid, error_msg = _validate_file_path(file_path)
     if not is_valid:
         return f"SECURITY_ERROR: {error_msg}"
 
+    abs_path = os.path.abspath(file_path)
     try:
-        abs_path = os.path.abspath(file_path)
         df = _robust_read(abs_path)
-
-        row_count = len(df)
-        column_names = list(df.columns)
-        dtype_map = {str(col): str(dtype) for col, dtype in df.dtypes.items()}
-        missing_counts = df.isnull().sum().to_dict()
-        total_missing = int(sum(missing_counts.values()))
-        # Values the loader couldn't parse (e.g. "abc" in a number column) are
-        # missing after loading; say how many of the total they are.
-        unreadable = int(sum(df.attrs.get("unreadable", {}).values()))
-        missing_note = (f" ({total_missing - unreadable} empty or NA, {unreadable} unreadable)"
-                        if unreadable else "")
-
-        numeric_df = df.select_dtypes(include=["number"])
-        if not numeric_df.empty:
-            desc = numeric_df.describe().to_dict()
-            numeric_summary = "\n".join(
-                f"  {col}: mean={stats.get('mean', 'N/A'):.2f}, "
-                f"std={stats.get('std', 'N/A'):.2f}, "
-                f"min={stats.get('min', 'N/A'):.2f}, "
-                f"max={stats.get('max', 'N/A'):.2f}"
-                for col, stats in desc.items()
-            )
-        else:
-            numeric_summary = "No numeric columns detected."
-
-        product_breakdown = _get_product_breakdown(df)
-        region_breakdown = _get_region_breakdown(df)
-
-        report = f"""DATA SCOUT REPORT
-==================
-File: {os.path.basename(abs_path)}
-Rows: {row_count}
-Columns: {len(column_names)}
-Column Names: {', '.join(column_names)}
-Data Types: {dtype_map}
-Missing Values (Total): {total_missing}{missing_note}
-Missing Breakdown: {missing_counts}
-
-NUMERIC SUMMARY
----------------
-{numeric_summary}
-{product_breakdown}
-{region_breakdown}
-
-DATA QUALITY FLAGS
-------------------
-{"ALERT: Missing values detected in " + ", ".join(str(k) for k, v in missing_counts.items() if v > 0) if total_missing > 0 else "No missing values detected."}"""
-
-        return _redact_pii(report.strip())
-
+        return _redact_pii(_analysis_text(df, os.path.basename(abs_path)))
     except Exception as e:
-        return f"PROCESSING_ERROR: {str(e)}"
+        return f"PROCESSING_ERROR: {safe_error(e, abs_path)}"
+
+
+def _analysis_text(df: pd.DataFrame, name: str) -> str:
+    column_names = [str(c) for c in df.columns]
+    missing_counts = {str(k): int(v) for k, v in df.isnull().sum().items()}
+    total_missing = int(sum(missing_counts.values()))
+    # Values the loader couldn't parse (e.g. "abc" in a number column) are
+    # missing after loading; say how many of the total they are.
+    unreadable = int(sum(df.attrs.get("unreadable", {}).values()))
+    missing_note = (f" ({total_missing - unreadable} empty or NA, {unreadable} unreadable)"
+                    if unreadable else "")
+    ids = colroles.id_columns(df)
+    flags = colroles.flag_columns(df)
+    measures = colroles.measure_columns(df)
+    value = colroles.value_column(df)
+    groups = colroles.group_columns(df)
+
+    lines: List[str] = [
+        "DATA SCOUT REPORT",
+        "==================",
+        f"File: {name}",
+        f"Rows: {len(df)}",
+        f"Columns: {len(column_names)}",
+        f"Column Names: {', '.join(column_names)}",
+        ("Value column used: " + value) if value else
+        ("Value column used: none (no numeric column is named like revenue, sales, amount, "
+         "total, charges, cost, price, fee, spend, payment or income)"),
+        f"Missing Values (Total): {total_missing}{missing_note}",
+    ]
+    nonzero = [f"{k} {v}" for k, v in missing_counts.items() if v]
+    if nonzero:
+        lines.append("Missing by column: " + ", ".join(nonzero))
+    if ids:
+        lines.append("ID-like columns (not used as measures or groups): " + ", ".join(ids))
+    if flags:
+        lines.append("Flag columns (yes/no or 0/1; counted, not averaged): " + ", ".join(flags))
+
+    lines += ["", "NUMERIC SUMMARY", "---------------"]
+    if measures:
+        for c in measures:
+            s = df[c]
+            lines.append(f"  {c}: mean={s.mean():.2f}, std={s.std():.2f}, min={s.min():.2f}, "
+                         f"max={s.max():.2f}, total={s.sum():.2f}")
+    else:
+        lines.append("No numeric measure columns detected.")
+
+    for g in groups[:2]:
+        section = breakdown_text(df, g, value)
+        if section:
+            lines.append(section)
+    rate_col = _default_rate_column(df)
+    if rate_col and groups:
+        lines.append(breakdown_text(df, groups[0], rate_col))
+
+    lines += ["", "DATA QUALITY FLAGS", "------------------"]
+    lines.append("ALERT: Missing values detected in " + ", ".join(k for k, v in missing_counts.items() if v)
+                 if total_missing else "No missing values detected.")
+    return "\n".join(lines).strip()
+
+
+def group_breakdown(file_path: str, group_column: str, measure_column: str = "") -> str:
+    """
+    Break a table down by one group column.
+
+    Args:
+        file_path: Path to the .csv or .xlsx file.
+        group_column: Column to group by (e.g. "Region", "Contract").
+        measure_column: Optional. A numeric column gives totals per group; a
+            yes/no or 0/1 column gives the percentage of "yes" per group; empty
+            gives the number of rows per group.
+
+    Returns:
+        Plain-text lines with the top group first, or an ERROR message.
+    """
+    is_valid, error_msg = _validate_file_path(file_path)
+    if not is_valid:
+        return f"SECURITY_ERROR: {error_msg}"
+    abs_path = os.path.abspath(file_path)
+    try:
+        df = _robust_read(abs_path)
+        g = find_column(df, group_column)
+        if g is None:
+            return f"ERROR: Column '{group_column}' not found. Available: {_available(df)}"
+        if colroles.is_id_like(df, g):
+            return (f"ERROR: '{g}' is an ID-like column, so grouping by it isn't meaningful. "
+                    f"Group columns: {', '.join(colroles.group_columns(df)) or 'none'}")
+        m = None
+        if measure_column.strip().lower() not in COUNT_WORDS:
+            m = find_column(df, measure_column)
+            if m is None:
+                return f"ERROR: Column '{measure_column}' not found. Available: {_available(df)}"
+            if not (colroles.is_flag(df[m]) or pd.api.types.is_numeric_dtype(df[m])):
+                return f"ERROR: '{m}' is neither numeric nor a yes/no column."
+        return _redact_pii(breakdown_text(df, g, m).strip())
+    except Exception as e:
+        return f"PROCESSING_ERROR: {safe_error(e, abs_path)}"
+
+
+def chart_series(df: pd.DataFrame, x: str, y: Optional[str], chart_type: str) -> pd.Series:
+    """Values a bar/line chart plots: y summed (or rows counted) per x.
+
+    Bars: largest first, at most MAX_BARS, the rest as "Other". Lines: in x
+    order (dates or categories), not capped.
+    """
+    if chart_type == "line":
+        vals = df.groupby(x)[y].sum() if y else df.groupby(x).size()
+        return vals.sort_index()
+    key = df[x].astype("string") if not pd.api.types.is_numeric_dtype(df[x]) else df[x]
+    vals = df[y].groupby(key).sum() if y else key.value_counts()
+    return _cap(vals)
 
 
 def generate_chart(file_path: str, x_column: str, y_column: str, chart_type: str = "bar") -> str:
     """
     Generates a chart from a CSV/Excel file and returns it as a base64 PNG string.
-    Aggregates data if x_column has duplicate values.
+    Bar and line charts sum y per x value (use y_column="count" to count rows);
+    bar charts show the largest 15 bars, the rest as "Other". ID-like columns
+    (IDs, codes, postal codes) can't be used as the x axis.
     """
     is_valid, error_msg = _validate_file_path(file_path)
     if not is_valid:
         return f"SECURITY_ERROR: {error_msg}"
 
+    abs_path = os.path.abspath(file_path)
     try:
-        abs_path = os.path.abspath(file_path)
         df = _robust_read(abs_path)
+        if chart_type not in CHART_TYPES:
+            return f"ERROR: Unsupported chart_type '{chart_type}'. Use: bar, line, scatter."
+        x = find_column(df, x_column)
+        if x is None:
+            return f"ERROR: Column '{x_column}' not found. Available: {_available(df)}"
+        y: Optional[str] = None
+        if not (y_column.strip().lower() in COUNT_WORDS and find_column(df, y_column) is None):
+            y = find_column(df, y_column)
+            if y is None:
+                return f"ERROR: Column '{y_column}' not found. Available: {_available(df)}"
+        if colroles.is_id_like(df, x):
+            groups = ", ".join(colroles.group_columns(df)) or "none"
+            return (f"ERROR: '{x}' is an ID-like column and can't be a chart axis. "
+                    f"Group columns: {groups}")
+        if y is not None and chart_type != "scatter" and not pd.api.types.is_numeric_dtype(df[y]):
+            return f"ERROR: '{y}' is not numeric; use a numeric column or y_column='count'."
 
-        if x_column not in df.columns:
-            return f"ERROR: Column '{x_column}' not found. Available: {list(df.columns)}"
-        if y_column not in df.columns:
-            return f"ERROR: Column '{y_column}' not found. Available: {list(df.columns)}"
+        import base64
+        import io
 
         import matplotlib
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
-        import base64
-        import io
 
-        # AGGREGATE: If x has duplicates, sum the y values
-        if df[x_column].duplicated().any():
-            df = df.groupby(x_column, as_index=False)[y_column].sum()
-
-        if chart_type not in ("bar", "line", "scatter"):
-            return f"ERROR: Unsupported chart_type '{chart_type}'. Use: bar, line, scatter."
-
+        y_label = y or "Row count"
         fig = plt.figure(figsize=(10, 6))
         try:
-            if chart_type == "bar":
-                df.plot(x=x_column, y=y_column, kind="bar", ax=plt.gca(), legend=False)
-            elif chart_type == "line":
-                df.plot(x=x_column, y=y_column, kind="line", ax=plt.gca(), legend=False,
-                        marker='o')
+            ax = plt.gca()
+            if chart_type == "scatter":
+                if y is None:
+                    return "ERROR: A scatter chart needs a numeric y_column."
+                df.plot(x=x, y=y, kind="scatter", ax=ax)
             else:
-                df.plot(x=x_column, y=y_column, kind="scatter", ax=plt.gca())
-
-            plt.title(f"{y_column} by {x_column}")
-            plt.xlabel(x_column)
-            plt.ylabel(y_column)
-            plt.xticks(rotation=45, ha='right')
+                series = chart_series(df, x, y, chart_type)
+                series.plot(kind=chart_type, ax=ax, legend=False,
+                            **({"marker": "o"} if chart_type == "line" else {}))
+            plt.title(f"{y_label} by {x}")
+            plt.xlabel(x)
+            plt.ylabel(y_label)
+            plt.xticks(rotation=45, ha="right")
             plt.tight_layout()
-
             buf = io.BytesIO()
             plt.savefig(buf, format="png", dpi=150, bbox_inches="tight")
         finally:
             plt.close(fig)  # never leak a figure, even when plotting fails
         img_base64 = base64.b64encode(buf.getvalue()).decode("utf-8")
-
         return f"data:image/png;base64,{img_base64}"
 
     except Exception as e:
-        return f"PROCESSING_ERROR: {str(e)}"
+        return f"PROCESSING_ERROR: {safe_error(e, abs_path)}"

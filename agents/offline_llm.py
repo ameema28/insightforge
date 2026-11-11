@@ -39,17 +39,6 @@ OUT_OF_SCOPE = (
     "Out of scope: offline demo mode only answers questions about the loaded "
     "file's data (quality, size, totals, breakdowns, charts)."
 )
-SYNONYMS = {
-    "revenue": ["amount", "sales", "total", "price"],
-    "sales": ["amount", "revenue", "total"],
-    "price": ["amount", "cost", "unit_price"],
-    "quantity": ["units", "qty", "count"],
-    "units": ["quantity", "qty", "count"],
-    "product": ["item", "sku", "goods"],
-    "region": ["area", "zone", "territory", "location"],
-    "date": ["order_date", "timestamp", "created_at", "datetime"],
-}
-
 
 # --------------------------------------------------------------------------- #
 # Reading the request
@@ -96,32 +85,59 @@ def in_scope(question: str, columns: Optional[list[str]] = None) -> bool:
 # Chart column choice (fixed rules)
 # --------------------------------------------------------------------------- #
 def chart_type_for(question: str) -> str:
-    q = question.lower()
-    if "line" in q or "trend" in q:
+    from agents.columns import words
+
+    w = set(words(question))
+    if w & {"line", "trend", "trends", "over"}:
         return "line"
-    if "scatter" in q or "correlation" in q:
+    if w & {"scatter", "correlation", "vs", "versus"}:
         return "scatter"
     return "bar"
 
 
 def choose_chart_columns(question: str, file_path: str) -> tuple[str, str]:
+    """(x, y) for a chart, by fixed rules (see agents/columns.py).
+
+    y: a measure named in the question, else the value column (revenue,
+    sales, amount, ... synonyms), else "count". x: a non-ID column named in
+    the question, else a role word (region, product, date), else the best
+    group column. ID-like columns are never chosen.
+    """
     import pandas as pd
 
+    from agents import columns as cr
     from agents.data_loader import load_dataframe
 
     df, _ = load_dataframe(file_path)
-    cols = list(df.columns)
-    numeric = [c for c in cols if pd.api.types.is_numeric_dtype(df[c])]
-    categorical = [c for c in cols if c not in numeric
-                   and not pd.api.types.is_datetime64_any_dtype(df[c])]
-    q = question.lower()
-    mentioned = [c for c in cols if c.lower() in q]
-    for word, targets in SYNONYMS.items():
-        if word in q:
-            mentioned += [c for c in cols if c.lower() in targets and c not in mentioned]
-    x = next((c for c in mentioned if c in categorical), categorical[0] if categorical else cols[0])
-    y = next((c for c in mentioned if c in numeric),
-             numeric[0] if numeric else cols[min(1, len(cols) - 1)])
+    measures = cr.measure_columns(df)
+    mentioned = cr.mentioned_columns(question, df.columns)
+    qw = set(cr.words(question))
+    kind = chart_type_for(question)
+
+    if kind == "scatter":
+        nums = [c for c in mentioned if c in measures] + [c for c in measures if c not in mentioned]
+        if len(nums) >= 2:
+            return nums[0], nums[1]
+
+    y = next((c for c in mentioned if c in measures), None)
+    if y is None and qw & set(cr.ROLE_SYNONYMS["units"]):
+        y = cr.role_column(df, "units")
+    if y is None:
+        y = cr.value_column(df) or "count"
+
+    usable = [c for c in df.columns if not cr.is_id_like(df, c) and c not in measures and c != y]
+    x = next((c for c in mentioned if c in usable), None)
+    if x is None:
+        for role in ("region", "product", "date"):
+            col = cr.role_column(df, role)
+            if col in usable and qw & set(cr.ROLE_SYNONYMS[role]):
+                x = col
+                break
+    if x is None and kind == "line":
+        x = next((c for c in usable if pd.api.types.is_datetime64_any_dtype(df[c])), None)
+    if x is None:
+        groups = cr.group_columns(df)
+        x = groups[0] if groups else (usable[0] if usable else df.columns[0])
     return x, y
 
 
@@ -193,12 +209,12 @@ def writer_reply(turn: list[types.Content]) -> str:
         ("Data quality score", r"Data quality score:\s*([^\n]+)"),
         ("Size", r"(Rows:\s*[\d,]+\s*\|\s*Columns:\s*\d+)"),
         ("Missing or unreadable values (total)", r"Missing Values \(Total\):\s*([^\n]+)"),
-        ("Top product by revenue", r"Top product by revenue:\s*([^\n]+)"),
-        ("Top region by revenue", r"Top region by revenue:\s*([^\n]+)"),
     ]:
         m = re.search(pattern, context)
         if m:
             picks.append(f"- {label}: {m.group(1).strip()}")
+    picks += [f"- {m.group(1).strip()}"
+              for m in re.finditer(r"^- (Top [^:\n]+ by [^:\n]+:[^\n]+)$", context, re.M)]
     picks += [f"- Flag: {f.strip()}" for f in re.findall(r"Flag:\s*([^\n]+)", context)]
     chart = re.search(r"(Chart: [^\n]+)", context)
     if chart:
