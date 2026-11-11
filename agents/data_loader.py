@@ -29,6 +29,7 @@ import pandas as pd
 LARGE_FILE_BYTES = 100 * 1024 * 1024  # 100 MB
 CHUNK_ROWS = 100_000
 MAX_PROFILE_ROWS = 250_000  # cap rows used for profiling on very large files
+MAX_SCHEMA_COLUMNS = 40  # columns listed in the text report (wide files are summarised)
 
 
 # --------------------------------------------------------------------------- #
@@ -85,14 +86,47 @@ def detect_delimiter(path: str, encoding: str) -> str:
 # --------------------------------------------------------------------------- #
 # Loading
 # --------------------------------------------------------------------------- #
+# Number text pandas can't parse: "$1,200", "€ 15", "1,200.50", "1.200,50".
+CURRENCY_TEXT_RE = (r"^\s*[-−]?\s*[$€£¥]\s?[-−]?\d[\d.,]*\s*$"
+                    r"|^\s*[-−]?\d{1,3}(?:,\d{3})+(?:\.\d+)?\s*$"
+                    r"|^\s*[-−]?\d{1,3}(?:\.\d{3})*,\d{1,2}\s*$")
+DATE_FORMATS = {
+    "YYYY-MM-DD": r"^\d{4}-\d{1,2}-\d{1,2}(?:[ T].*)?$",
+    "DD/MM/YYYY or MM/DD/YYYY": r"^\d{1,2}/\d{1,2}/\d{2,4}$",
+    "DD.MM.YYYY": r"^\d{1,2}\.\d{1,2}\.\d{2,4}$",
+    "Month D, YYYY": r"^[A-Za-z]{3,9}\.? \d{1,2},? \d{4}$",
+    "D Month YYYY": r"^\d{1,2} [A-Za-z]{3,9}\.? \d{4}$",
+}
+
+
+def _note_text_patterns(df: pd.DataFrame, col: str, s: pd.Series, num: pd.Series) -> None:
+    """Record (flag-only) currency-like text and mixed date formats; nothing is converted."""
+    text = s.dropna().astype(str)
+    if text.empty:
+        return
+    failed = text[num.reindex(text.index).isna()]
+    money = failed[failed.str.match(CURRENCY_TEXT_RE)]
+    if len(money):
+        df.attrs.setdefault("currency_text", {})[str(col)] = {
+            "count": int(len(money)), "example": str(money.iloc[0]).strip()}
+    found = {name: text[text.str.match(rx)] for name, rx in DATE_FORMATS.items()}
+    found = {k: v for k, v in found.items() if len(v)}
+    if len(found) >= 2 and sum(len(v) for v in found.values()) >= 0.5 * len(text):
+        df.attrs.setdefault("mixed_dates", {})[str(col)] = {
+            "formats": list(found), "examples": [str(v.iloc[0]) for v in found.values()][:3]}
+
+
 def _coerce_types(df: pd.DataFrame) -> pd.DataFrame:
     """Attempt lightweight, safe type inference on object columns.
 
     Values that can't be parsed as the inferred type become missing. Their
-    count per column is kept in df.attrs["unreadable"].
+    count per column is kept in df.attrs["unreadable"]. Currency-like text and
+    mixed date formats are noted in df.attrs (for flags) but never converted.
     """
     unreadable: Dict[str, int] = {}
     df.attrs["unreadable"] = unreadable
+    df.attrs["currency_text"] = {}
+    df.attrs["mixed_dates"] = {}
     for col in df.columns:
         # pandas <3 uses 'object' for text; pandas 3.x may use the new 'str' dtype.
         is_texty = df[col].dtype == object or str(df[col].dtype) in ("str", "string")
@@ -101,6 +135,7 @@ def _coerce_types(df: pd.DataFrame) -> pd.DataFrame:
         s = df[col]
         # Try numeric
         num = pd.to_numeric(s, errors="coerce")
+        _note_text_patterns(df, col, s, num)
         if num.notna().sum() >= max(1, int(0.9 * s.notna().sum())) and s.notna().any():
             df[col] = num
             unreadable[str(col)] = int(s.notna().sum() - num.notna().sum())
@@ -117,6 +152,28 @@ def _coerce_types(df: pd.DataFrame) -> pd.DataFrame:
                 unreadable[str(col)] = int(s.notna().sum() - dt.notna().sum())
     df.attrs["unreadable"] = unreadable
     return df
+
+
+def _excel_header_row(xls: "pd.ExcelFile", sheet: str, df: pd.DataFrame) -> int:
+    """0-based header row when title rows sit above the real header, else 0.
+
+    Only checked when most parsed column names are "Unnamed: n" (pandas'
+    name for an empty header cell). The header is the first of the top 15
+    rows that is at least 80% as wide as the widest row and holds only text.
+    """
+    cols = [str(c) for c in df.columns]
+    if not cols or sum(c.startswith("Unnamed:") for c in cols) < 0.5 * len(cols):
+        return 0
+    raw = xls.parse(sheet, header=None, nrows=15)
+    widths = raw.notna().sum(axis=1)
+    if widths.empty:
+        return 0
+    widest = int(widths.max())
+    for i in range(len(raw)):
+        values = raw.iloc[i].dropna()
+        if len(values) >= max(2, 0.8 * widest) and all(isinstance(v, str) for v in values):
+            return int(i)
+    return 0
 
 
 def load_dataframe(
@@ -143,6 +200,10 @@ def load_dataframe(
         target = sheet or xls.sheet_names[0]
         meta["sheet"] = target
         df = xls.parse(target, nrows=sample_rows)
+        header_row = _excel_header_row(xls, target, df)
+        if header_row:
+            df = xls.parse(target, header=header_row, nrows=sample_rows)
+            meta["header_row"] = header_row + 1  # 1-based, as Excel shows it
         meta["encoding"] = "n/a (excel)"
         meta["delimiter"] = "n/a (excel)"
     elif ext in (".csv", ".tsv", ".txt"):
@@ -352,6 +413,14 @@ def profile_dataframe(
             f"{n} value(s) in {len(in_cells)} column(s) contain the file delimiter "
             f"{delimiter!r}, which may mean merged records (e.g. {col}: {info['example']})"
         )
+    for col, info in (df.attrs.get("currency_text") or {}).items():
+        how = ("counted as unreadable" if str(df[col].dtype) not in TEXT_DTYPES
+               else "so the column was read as text")
+        flags.append(f"{info['count']} value(s) in '{col}' look like currency or "
+                     f"thousand-separated numbers (e.g. {info['example']}), {how}; not converted")
+    for col, info in (df.attrs.get("mixed_dates") or {}).items():
+        flags.append(f"dates in more than one format in '{col}' ({', '.join(info['formats'])}; "
+                     f"e.g. {' / '.join(info['examples'])}); not converted")
     if not flags:
         flags.append("no major data-quality issues detected")
 
@@ -380,8 +449,15 @@ def profile_to_text(profile: Dict[str, Any]) -> str:
     lines.append("================================")
     if src:
         lines.append(f"File: {src.get('file', 'n/a')}")
-        if src.get("sheet") and src["sheet"] != "n/a (excel)":
+        sheets = src.get("sheets_available") or []
+        if src.get("sheet") and sheets:
+            lines.append(f"Sheet used: {src['sheet']} (first of {len(sheets)} sheet"
+                         f"{'' if len(sheets) == 1 else 's'}: {', '.join(map(str, sheets))})")
+        elif src.get("sheet"):
             lines.append(f"Sheet: {src['sheet']}")
+        if src.get("header_row"):
+            lines.append(f"Header found on row {src['header_row']} "
+                         "(title rows above it were skipped)")
         lines.append(
             f"Encoding: {src.get('encoding', 'n/a')} | "
             f"Delimiter: {src.get('delimiter', 'n/a')} | "
@@ -401,7 +477,8 @@ def profile_to_text(profile: Dict[str, Any]) -> str:
     lines.append("")
     lines.append("SCHEMA")
     lines.append("------")
-    for c in profile["columns"]:
+    shown = profile["columns"][:MAX_SCHEMA_COLUMNS]
+    for c in shown:
         sample = ", ".join(c["sample"]) if c["sample"] else "—"
         lines.append(
             f"  {c['name']} :: {c['dtype']} | "
@@ -409,6 +486,10 @@ def profile_to_text(profile: Dict[str, Any]) -> str:
             + (f" (incl. {c['unreadable']} unreadable)" if c.get("unreadable") else "")
             + f" | unique {c['unique']} | e.g. {sample}"
         )
+    hidden = len(profile["columns"]) - len(shown)
+    if hidden > 0:
+        lines.append(f"  ... and {hidden} more column(s), not listed (all are profiled and "
+                     "included in the score)")
     lines.append("")
     lines.append("FLAGS")
     lines.append("-----")

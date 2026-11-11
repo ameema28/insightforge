@@ -21,6 +21,7 @@ from agents import columns as colroles
 TABLE_EXTENSIONS = (".csv", ".xlsx")
 PROFILE_EXTENSIONS = (".csv", ".tsv", ".txt", ".xlsx")
 MAX_BARS = 15  # bars shown in a chart / items in a breakdown; the rest go to "Other"
+MAX_LISTED_COLUMNS = 40  # column names listed in text (wide files are summarised)
 CHART_TYPES = ("bar", "line", "scatter")
 COUNT_WORDS = ("", "count", "rows", "row count", "number of rows")
 
@@ -362,13 +363,16 @@ def _analysis_text(df: pd.DataFrame, name: str) -> str:
     value = colroles.value_column(df)
     groups = colroles.group_columns(df)
 
+    listed = ", ".join(column_names[:MAX_LISTED_COLUMNS])
+    if len(column_names) > MAX_LISTED_COLUMNS:
+        listed += f", ... and {len(column_names) - MAX_LISTED_COLUMNS} more"
     lines: List[str] = [
         "DATA SCOUT REPORT",
         "==================",
         f"File: {name}",
         f"Rows: {len(df)}",
         f"Columns: {len(column_names)}",
-        f"Column Names: {', '.join(column_names)}",
+        f"Column Names: {listed}",
         ("Value column used: " + value) if value else
         ("Value column used: none (no numeric column is named like revenue, sales, amount, "
          "total, charges, cost, price, fee, spend, payment or income)"),
@@ -376,7 +380,9 @@ def _analysis_text(df: pd.DataFrame, name: str) -> str:
     ]
     nonzero = [f"{k} {v}" for k, v in missing_counts.items() if v]
     if nonzero:
-        lines.append("Missing by column: " + ", ".join(nonzero))
+        more = f", ... and {len(nonzero) - MAX_LISTED_COLUMNS} more" \
+            if len(nonzero) > MAX_LISTED_COLUMNS else ""
+        lines.append("Missing by column: " + ", ".join(nonzero[:MAX_LISTED_COLUMNS]) + more)
     if ids:
         lines.append("ID-like columns (not used as measures or groups): " + ", ".join(ids))
     if flags:

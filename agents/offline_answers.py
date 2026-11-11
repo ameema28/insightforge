@@ -135,7 +135,7 @@ def parse_profile(report: str) -> Profile:
     p.flags = [f.strip() for f in re.findall(r"^\s*-\s+(.+)$", report.split("FLAGS", 1)[-1], re.M)]
     for m in re.finditer(r"^  (?P<c>.+?) :: \S+ \| missing (?P<p>[\d.]+)%", report, re.M):
         p.missing_pct[m.group("c")] = m.group("p")
-    m = re.search(r"^Sheet: (.+)$", report, re.M)
+    m = re.search(r"^Sheet(?: used)?: (.+)$", report, re.M)
     if m:
         p.sheet = m.group(1).strip()
     return p
@@ -151,7 +151,8 @@ def _flag(p: Profile, pattern: str) -> Optional[re.Match]:
 
 def scout_short(report: str) -> str:
     p = parse_profile(report)
-    return f"Rows: {p.rows} | Columns: {p.cols} | Quality score: {p.score}"
+    line = f"Rows: {p.rows} | Columns: {p.cols} | Quality score: {p.score}"
+    return line + (f" | Sheet used: {p.sheet}" if p.sheet else "")
 
 
 def scout_bullets(p: Profile, limit: int = 4) -> list[str]:
