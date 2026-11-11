@@ -177,7 +177,8 @@ def load_dataframe(
     df.columns = [str(c).strip() for c in df.columns]
     df = _coerce_types(df)
 
-    profile = profile_dataframe(df, unreadable=df.attrs.get("unreadable"))
+    delimiter = delim if ext in (".csv", ".tsv", ".txt") else None
+    profile = profile_dataframe(df, unreadable=df.attrs.get("unreadable"), delimiter=delimiter)
     profile["source"] = meta
     return df, profile
 
@@ -185,13 +186,66 @@ def load_dataframe(
 # --------------------------------------------------------------------------- #
 # Profiling + data-quality score
 # --------------------------------------------------------------------------- #
+TEXT_DTYPES = {"object", "str", "string"}
+
+
+def _show(value: str) -> str:
+    """A text value for a flag; quoted when it has leading/trailing spaces."""
+    return f"'{value}'" if value != value.strip() else value
+
+
+def category_variants(df: pd.DataFrame, max_examples: int = 3) -> Dict[str, List[str]]:
+    """Text values that differ only by case or surrounding spaces, per column.
+
+    Returns {column: [variants of the first such value]} (e.g. HEADSET,
+    Headset, 'Headset  '). Detection only: nothing is changed.
+    """
+    out: Dict[str, List[str]] = {}
+    for col in df.columns:
+        if str(df[col].dtype) not in TEXT_DTYPES:
+            continue
+        values = pd.Series(df[col].dropna().astype(str).unique())
+        if values.empty:
+            continue
+        keys = values.str.strip().str.casefold()
+        dup = keys[keys.duplicated(keep=False)]
+        if dup.empty:
+            continue
+        first = dup.iloc[0]
+        out[str(col)] = sorted(values[keys == first].tolist())[:max_examples]
+    return out
+
+
+def delimiter_values(df: pd.DataFrame, delimiter: Optional[str]) -> Dict[str, Dict[str, Any]]:
+    """Text cells that contain the file's own delimiter, per column.
+
+    Usually a sign that two records were merged into one quoted cell
+    (e.g. "Laptop;Mouse" in a ';'-separated file). Detection only.
+    """
+    out: Dict[str, Dict[str, Any]] = {}
+    if not delimiter:
+        return out
+    for col in df.columns:
+        if str(df[col].dtype) not in TEXT_DTYPES:
+            continue
+        s = df[col].dropna().astype(str)
+        hits = s[s.str.contains(delimiter, regex=False)]
+        if len(hits):
+            out[str(col)] = {"count": int(len(hits)), "example": str(hits.iloc[0])}
+    return out
+
+
 def profile_dataframe(
-    df: pd.DataFrame, unreadable: Optional[Dict[str, int]] = None
+    df: pd.DataFrame,
+    unreadable: Optional[Dict[str, int]] = None,
+    delimiter: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Compute a schema + data-quality profile with a 0-100 score.
 
     "missing" counts every cell that is missing after type inference: empty or
     NA cells plus values that couldn't be parsed (`unreadable`, per column).
+    Case/space variants and cells containing the delimiter are reported as
+    flags only; they do not change the score.
     """
     unreadable = unreadable or {}
     n_rows = int(len(df))
@@ -286,6 +340,18 @@ def profile_dataframe(
     const_cols = [c["name"] for c in columns if n_rows > 1 and c["unique"] <= 1]
     if const_cols:
         flags.append(f"constant/near-empty column(s): {', '.join(const_cols)}")
+    variants = category_variants(df)
+    if variants:
+        parts = [f"{c} ({' / '.join(_show(v) for v in vs)})" for c, vs in variants.items()]
+        flags.append("values that differ only by case or spaces: " + "; ".join(parts))
+    in_cells = delimiter_values(df, delimiter)
+    if in_cells:
+        n = sum(v["count"] for v in in_cells.values())
+        col, info = next(iter(in_cells.items()))
+        flags.append(
+            f"{n} value(s) in {len(in_cells)} column(s) contain the file delimiter "
+            f"{delimiter!r}, which may mean merged records (e.g. {col}: {info['example']})"
+        )
     if not flags:
         flags.append("no major data-quality issues detected")
 
@@ -301,6 +367,8 @@ def profile_dataframe(
         "quality_score": quality_score,
         "quality_grade": grade,
         "flags": flags,
+        "category_variants": variants,
+        "delimiter_values": in_cells,
     }
 
 
