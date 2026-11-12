@@ -1,9 +1,11 @@
 # InsightForge — A Multi-Agent Analyst That Turns Messy Business Data Into Decisions
 
+> **Original capstone write-up; the README describes the current system.**
+
 **Subtitle:** A secure, ADK-powered multi-agent Business Intelligence system that ingests real-world CSV/Excel files, scores their quality, analyzes them, and writes executive-ready reports — all through natural language.
 
 **Track:** Agents for Business
-**Team:** Ameema Rashid & Ubaidullah Farooqui
+**Built by Ameema Rashid**
 
 ---
 
@@ -23,7 +25,7 @@ InsightForge is a multi-agent system built on Google's Agent Development Kit (AD
 - **Analyst** computes statistics and generates charts (bar/line/scatter) sized to the data.
 - **Report Writer** converts findings into a concise executive brief: Key Findings, Risks, Recommendations.
 
-Every request passes through a defense-in-depth security layer (prompt-injection detection, rate limiting, PII redaction, output sanitization, path-traversal protection). The tools are also exposed over an MCP server, so any MCP-compatible client — not just this app — can reuse InsightForge's data capabilities.
+Every request passes through a defense-in-depth security layer (prompt-injection detection, rate limiting, PII redaction, output sanitization, path-traversal protection). The same three data tools are also served by a stdio MCP server built on the official `mcp` SDK.
 
 ## Why This Wins for Business
 
@@ -51,7 +53,7 @@ User -- Streamlit UI
  Scout    |  \        |
    |      |   charts  |
    v      v           v
-  Robust loader + tools -- also exposed via -- MCP Server (stdio, JSON-RPC)
+  Robust loader + tools -- also exposed via -- MCP Server (stdio)
 ```
 
 ## Key Concepts Demonstrated
@@ -60,7 +62,7 @@ The competition requires at least three course concepts. InsightForge demonstrat
 
 1. **Agent / Multi-Agent System (ADK).** `agents/orchestrator.py` composes three specialists (`data_scout.py`, `analyst.py`, `report_writer.py`) as ADK sub-agents with delegation rules. This is genuine division of labor, not one prompt wearing hats — the Orchestrator refuses to analyze and always routes.
 
-2. **MCP Server.** `mcp_server/server.py` exposes the toolset over the Model Context Protocol via stdio/JSON-RPC (`analyze_csv_tool`, `generate_chart_tool`, `data_quality_report_tool`), each documented with a JSON schema. Any MCP client can reuse them, making InsightForge's capabilities framework-agnostic.
+2. **MCP Server.** `mcp_server/server.py` serves the toolset (`analyze_csv_tool`, `generate_chart_tool`, `data_quality_report_tool`) as a stdio MCP server built on the official `mcp` SDK. The agents call the Python tools directly, not through MCP.
 
 3. **Security Features.** `security/guardrails.py` implements four independent layers: a regex-based prompt-injection guardrail, a per-session rate limiter, an output sanitizer (blocks script/iframe injection, dangerous shell/URL patterns, credential leaks), and PII redaction (emails, phones, SSNs). Validated by a dedicated test suite.
 
@@ -86,34 +88,34 @@ This is the difference between a class assignment and something an analyst could
 
 ## Demo Instructions
 
-**Live app (Streamlit):**
+**Run locally (Streamlit):**
 
 ```bash
 git clone https://github.com/ameema28/insightforge.git
 cd insightforge
 python -m venv .venv && .venv\Scripts\activate   # macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
-copy .env.example .env          # add your GROQ_API_KEY / GOOGLE_API_KEY
+copy .env.example .env          # optional: add your GOOGLE_API_KEY (without a key the app runs in offline demo mode)
 streamlit run app.py
 ```
 
-Upload any CSV/Excel file and ask, e.g., "Summarize this and flag data-quality risks" or "Show revenue by product as a bar chart." Toggle Show execution trace to watch the multi-agent chain.
+Upload any CSV/Excel file and ask, e.g., "Summarize this and flag data-quality risks" or "Show revenue by product as a bar chart." Open "How this was worked out" under an answer to see the route, agents and tools.
 
 **Multi-agent UI (ADK):** `adk web`, then select the `agents` app to interact with the Orchestrator directly.
 
 **MCP server:** `python mcp_server/server.py` starts the stdio MCP server for third-party clients.
 
-**Tests:** `python -m pytest -v` runs 67 tests (multi-agent, MCP protocol, security, sanitizer, and the data-loader tests).
+**Tests:** `python -m pytest -v` runs the test suite (the capstone version had 67 tests; the README has the current numbers).
 
 ## Results & Impact
 
-On a messy 270-row sales export (semicolon-delimited, mixed encoding, ~12% missing values, duplicate rows), the loader correctly detects the delimiter, flags the worst-missing column, catches duplicate rows, identifies constant columns, and reports a data-quality grade a human can act on — all before analysis runs. On a clean dataset it scores 100/100 and infers the date column as datetime automatically.
+On a messy 270-row sales export with missing values and duplicate rows, the loader flags the worst-missing column, catches duplicate rows, and reports a data-quality grade — all before analysis runs.
 
 For a business team the impact is concrete: the weekly "clean the export, chart it, write the summary" ritual collapses into a single natural-language turn, and the quality score gives decision-makers a trust signal before they act. That is time reclaimed and risk reduced — cost and revenue, the track's exact criteria.
 
 ## Design Decisions & Trade-offs
 
-- Groq (Llama 3.3 70B) primary with Gemini fallback keeps latency low and cost predictable for the chat path, while ADK/Gemini powers structured multi-agent reasoning.
+- The capstone version used Groq (Llama 3.3 70B) only for chat when no file was uploaded; Groq has since been removed. The ADK agents use Gemini.
 - Direct, verified analysis over free-form LLM math for file queries: statistics come from pandas, not model guesses, which removes a whole class of hallucinated numbers.
 - Additive tooling: the robust loader is exposed as a new tool alongside the original, so existing behavior is preserved and the system degrades gracefully.
 
@@ -126,7 +128,7 @@ For a business team the impact is concrete: the weekly "clean the export, chart 
 
 ## Summary
 
-InsightForge is a working, secure, multi-agent analyst that meets real business data where it actually lives — messy, mis-encoded, and un-cleaned — and returns quality-scored, decision-ready answers in plain English. It demonstrates five course concepts in production-quality code, is deployable to Cloud Run, and exposes its capabilities over MCP for reuse. It is not a demo of what agents could do; it is a tool a business team could start using on Monday.
+InsightForge is a multi-agent analyst for messy, mis-encoded, un-cleaned business files: it returns quality-scored answers in plain English. It demonstrates five course concepts, includes a Cloud Run configuration (not verified as deployed), and serves its data tools over a stdio MCP server.
 
 *License: CC BY 4.0. Repository: https://github.com/ameema28/insightforge*
-*Team: Ameema Rashid & Ubaidullah Farooqui*
+*Built by Ameema Rashid*

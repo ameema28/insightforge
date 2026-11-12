@@ -33,6 +33,7 @@ chart_*.png
 *.jpg
 *.jpeg
 *.gif
+!docs/images/*.png
 output/
 
 # Testing

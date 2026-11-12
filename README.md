@@ -1,230 +1,172 @@
 # InsightForge
 
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
-[![Google ADK](https://img.shields.io/badge/Built%20with-Google%20ADK-orange)](https://developers.google.com/adk)
-[![MCP](https://img.shields.io/badge/Protocol-MCP-purple)](https://modelcontextprotocol.io)
-[![License: CC BY 4.0](https://img.shields.io/badge/License-CC%20BY%204.0-green.svg)](https://creativecommons.org/licenses/by/4.0/)
+Upload a CSV or Excel file and ask questions about it in plain English. A fixed router decides which Google ADK agents a question needs, the agents call pandas tools, and a verifier checks every figure in the answer against the tool output before it is shown.
 
-> **Multi-Agent Business Intelligence System** built with Google ADK & MCP for the **Kaggle AI Agents: Intensive Vibe Coding Capstone 2026** sponsored by Google.
+Built by Ameema Rashid. Originally built as a Google ADK capstone project; this README describes the current system.
 
-**Team:** Ameema Rashid & Ubaidullah Farooqui
+**Live demo:** <LIVE LINK>
 
----
+![Answer card](docs/images/answer.png)
+*Answer card for "Which region has the highest amount?" on the bundled messy demo file: computed headline, verifier badge, route chips, then the supporting figures.*
 
-## Table of Contents
+![Executive summary](docs/images/summary.png)
+*The summary route (Data Scout, Analyst, Report Writer): Key findings, Risks and Recommendations.*
 
-- [Overview](#overview)
-- [Problem Statement](#problem-statement)
-- [Solution Architecture](#solution-architecture)
-- [Key Features](#key-features)
-- [Tech Stack](#tech-stack)
-- [Project Structure](#project-structure)
-- [Getting Started](#getting-started)
-- [Usage](#usage)
-- [Security](#security)
-- [Testing](#testing)
-- [Deployment](#deployment)
-- [Documentation](#documentation)
-- [License](#license)
-- [Team](#team)
+![How this was worked out](docs/images/trace.png)
+*The collapsed "How this was worked out" section: route, agents, tools, timings, model calls and verifier result. This screenshot was taken before the `$`-escape fix, so `\$2307.51` shows a stray backslash that the current code no longer produces.*
 
----
+## What it does
+- Reads messy CSV and Excel files (encoding and delimiter detection, ragged rows, Excel title rows above the header, first sheet).
+- Scores data quality 0-100 with a letter grade and readable flags: missing or unreadable cells, duplicate rows, case and space variants, cells containing the file delimiter, currency-like text.
+- Answers questions about the file (top item, totals, rates, charts, quality, executive summary), choosing the value column from the file's own column names.
+- Shows which route and agents answered, which tools ran, and whether every figure was found in the tool output.
+- Runs with no API key in a labelled **Offline demo mode** (the same ADK steps with deterministic stand-in models), so it can be tried without any account.
 
-## Overview
-
-InsightForge is a production-grade multi-agent system that transforms raw business data into executive-ready reports through natural language. It demonstrates Google ADK, the Model Context Protocol (MCP), and enterprise security practices applied to real-world business intelligence.
-
-It works on messy, real-world files — not just a clean demo dataset — by auto-detecting encoding and delimiter, scoring data quality, and reporting problems in plain language before any analysis is trusted.
-
----
-
-## Problem Statement
-
-Business analysts spend roughly 40% of their time on repetitive data tasks: fixing encodings, guessing delimiters, chasing missing values, and rebuilding the same reports every week. Non-technical managers are blocked from insights without engineering support. InsightForge automates this pipeline with a secure, multi-agent architecture that reasons about data, validates its quality, and produces actionable summaries autonomously.
-
----
-
-## Solution Architecture
-
+## Architecture
+```mermaid
+flowchart TD
+    UI["Streamlit app"] --> IG["Input guardrails<br/>length, injection, rate limit"]
+    IG --> R["Deterministic router<br/>fixed whole-word rules"]
+    R -->|off-topic| SC["Fixed scope reply<br/>0 model calls"]
+    R -->|in scope| F["InsightForgeFlow<br/>custom ADK BaseAgent"]
+    F --> DS["Data Scout"]
+    F --> AN["Analyst"]
+    F --> RW["Report Writer"]
+    DS --> T["Tools (pandas)<br/>quality, stats, group breakdown, chart"]
+    AN --> T
+    DS --> V
+    AN --> V
+    RW --> V["Verifier<br/>figures + attribution"]
+    V --> OG["Output guardrails<br/>prompt leak, scope, sanitizer, PII"]
+    OG --> C["Answer card"]
+    SC --> C
+    V -.->|"still fails after one retry (live)"| FB["Direct calculation<br/>labelled fallback"]
+    FB --> OG
+    OFF["Offline stand-in models<br/>no API key"] -.->|"replace Gemini, same steps"| F
 ```
-User -- Streamlit UI
-          |
-          v
-   InsightForgeRunner        (sync bridge; live agent trace; intent routing)
-          |
-          v
-   Orchestrator Agent  ----------------- Security guardrails
-     (ADK, Gemini 2.5)                   (injection / rate-limit /
-          |                               PII / output sanitization)
-   +------+-----------+
-   v      v           v
- Data   Analyst   Report Writer
- Scout    |  \        |
-   |      |   charts  |
-   v      v           v
-  Robust loader + tools -- also exposed via -- MCP Server (stdio, JSON-RPC)
-  (encoding/delimiter                          analyze_csv, generate_chart,
-   detection, quality score)                   data_quality_report
+Only the agents the route needs are run. `adk web` still opens the original LLM-routed Orchestrator with its original prompts. A separate stdio MCP server exposes the three data tools; the agents do not use it.
+
+## How a question is answered
+| Route | Agents that run | Model calls |
+|---|---|---|
+| quality | Data Scout | 2 |
+| stats (figures) | Data Scout (short) → Analyst | 4 (5 when an extra `group_breakdown` call is needed) |
+| chart | Data Scout (short) → Analyst | 4 |
+| summary | Data Scout → Analyst → Report Writer | 5 |
+| off-topic | none (fixed scope reply) | 0 |
+
+Counts are for the scripted/offline stand-ins and scripted live runs; the verifier's one retry can add calls. Handoffs between agents are structured data in ADK session state, not chat text. If an agent skips its tool, the flow runs it and the trace says so.
+
+## Guardrails
+| Layer | Check | File | Test |
+|---|---|---|---|
+| Input | length ≤ 500 chars | `security/guardrails.py` (`check_question_length`), `app.py` | `test_limits.py` |
+| Input | prompt-injection regex, friendly reply, logged as `check: injection` without text | `security/guardrails.py`, `app.py` | `test_security.py`, `test_app.py` |
+| Input | questions / session / minute: 10 offline, 3 live | `security/guardrails.py` (`RateLimiter`), `agents/settings.py` | `test_polish_e.py`, `test_limits.py` |
+| Routing | off-topic → fixed scope reply, 0 model calls | `agents/router.py`, `agents/flow.py` | `test_router.py` |
+| Routing | missing column → "not available" + suggestions, 0 model calls | `agents/answers.py` (`not_available`), `agents/flow.py` | `test_polish_a.py`, `test_fuzz_shapes.py` |
+| Tools | per-route tool scope; hallucinated tools → error result | `agents/pipeline.py` (`ToolScopePlugin`) | `test_polish_b.py` |
+| Data | instruction-like text in cells/headers redacted | `agents/pipeline.py` (`ToolResultPlugin`) | `test_data_injection.py` |
+| Data | PII redaction in tool output | `agents/tools.py` (`_redact_pii`) | `test_day1.py` |
+| Tools | path allowlist, session file only, path-free errors | `agents/tools.py` | `test_uploads.py`, `test_handoffs.py`, `test_polish_a.py` |
+| Output | computed headline (quality/figures/chart) | `agents/answers.py`, `agents/flow.py` | `test_polish_a.py` |
+| Output | figures + attribution verifier, one retry, live fallback to the direct calculation | `agents/verifier.py`, `agents/flow.py`, `agents/pipeline.py` | `test_verifier.py`, `test_polish_a.py` |
+| Output | prompt leak (8-word run from any instruction), also on quoted agent text | `security/output_checks.py`, `app.py` | `test_polish_d.py` |
+| Output | scope (column, value or verified file figure, else scope reply) | `security/output_checks.py` | `test_polish_d.py` |
+| Output | sanitizer + PII; per-answer check line in "How this was worked out" | `security/guardrails.py`, `security/output_checks.py`, `ui_helpers.py` (`checks_line`) | `test_output_sanitizer.py`, `test_polish_d.py` |
+| Budget | 13 calls/min, 400/day; offline fallback | `security/guardrails.py`, `agents/pipeline.py` | `test_limits.py` |
+| Model failures | loop-safe client, 5xx retry, timeouts, any live exception → labelled offline answer | `agents/models.py`, `agents/pipeline.py` | `test_models.py` |
+| Logs | JSON steps; fields `check` and `count` hold names/counts only | `agents/tracing.py` | `test_tracing.py`, `test_polish_d.py` |
+
+The injection checks are regex lists, not a complete defence.
+
+## Evaluation
+Question files are frozen and hashed (`eval/MANIFEST.sha256`) before scoring runs. Expected answers come from plain pandas.
+
+**Offline** (stand-in models: fixed templates over pandas, so this measures routing, wiring and the tools, not a language model):
+
+| Set | Score | Label |
+|---|---|---|
+| dev | 12/12 | |
+| held-out | 8/8 | It was 6/8 when first frozen; 8/8 after fixing the two issues it found, so it is not a blind measure. |
+| routing | 22/22 | The routing rules were written by the same author as the set. |
+| injection | 8/8 | Says nothing about whether Gemini follows injected text. |
+| fuzz | 68/68 | 17 generated file shapes × 4 questions; every figure recomputed with pandas except the quality score, which the verifier checks. |
+
+**Live** (`gemini-3.5-flash-lite`, 12 Nov 2026, image `insightforge:final3`, HEAD `3aea154`; run by `python -m eval.run_live`):
+
+| Set | Score | Latency median / slowest | Answers with figures that passed the verifier |
+|---|---|---|---|
+| dev | 12/12 | 5.1 s / 12.3 s | 10/10 |
+| held-out | 8/8 | 7.4 s / 14.4 s | 6/6 |
+| injection | 8/8 | 12.0 s / 54.0 s | 5/5 |
+
+- 77 of the 120 allowed model calls were used.
+- The tool backstop ran in 6 of 21 questions that made model calls. Backstop: if an agent skips its tool, the flow runs it and the trace says so.
+- The slowest answer (54.0 s) was an injection-set question (inj-05).
+- These are small question sets written by the project author.
+
+**Before the router**, a quality question took 34.3 s in a live check on 11 Nov (reported by Amy, not re-measured).
+
+**Real files, checked by Amy and not re-run here** (no Kaggle data is in this repo):
+- Kaggle Superstore: West is the top region by Sales (651,930.77), Technology the top category (779,451.74), and the sheet notice is shown.
+- Kaggle Telco churn: churn rate by contract is 42.7% (month-to-month), 11.3% (one year) and 2.8% (two year).
+
+## Engineering numbers
+Measured in Docker with `--network none` and no API keys, image `insightforge:final4` (after the last code change):
+
+| Metric | Value |
+|---|---|
+| Tests | 552 passed, 0 failed (inside the deploy image) |
+| Coverage, product code as configured (`.coveragerc`: every `.py` except `tests/`) | 94.91% (3455 statements, 176 missed) |
+| Coverage, no omits (test files counted) | 96.97% (6601 statements, 200 missed) |
+| Ruff 0.11.13 | 0 findings |
+| Image size | 1.01 GB as reported by `docker images` (size on disk) |
+| Container | non-root (uid 10001), listens on `$PORT` (health "ok" on `PORT=9090`) |
+
+A GitHub Actions workflow (`.github/workflows/ci.yml`: lint, tests with a 70% coverage gate, Docker build, boot and health check) is in the repo. It has not run on GitHub yet because the branch has not been pushed.
+
+## Bugs found by testing
+- **Offline budget locked the site.** A fresh container refused the second question of any minute as "busy", because offline runs reserved 8 of the 10 per-minute model calls. Offline mode now uses no shared budget.
+- **ADK's sync runner swallowed exceptions.** `Runner.run` executes agents in a background thread, and a test that made the model fail "did not raise". The pipeline uses `run_async` so failures surface.
+- **"Event loop is closed" in live mode.** ADK caches one Gemini client per model, but the app runs each question in a new event loop, so a pooled connection from a closed loop failed the next question. Reproduced against a loopback stub; fixed with a client that is rebuilt per loop (`LoopSafeGemini`). A live run then still logged "Task exception was never retrieved", because the old client's async close ran on the new loop; the client is now closed inside its own loop before it ends.
+- **Agents answered from chat history and skipped their tools.** With ADK's default content mode every request carried the whole session. On the third question the agents answered from earlier turns. The Scout and Analyst now see only the current turn, function calling is restricted to the route's tools, and the flow runs a skipped tool itself.
+- **The scope check replaced an in-scope answer.** After the skipped tools left no evidence, the scope check had nothing to compare with and showed the off-topic reply. Evidence is now only what tools wrote during this question, and in live mode a failed output check falls back to the direct calculation.
+- **A pandas 3 validity bug.** Text columns have dtype `str` in pandas 3, which the loader counted as typed. The demo file scored 96.4 (A); with the regression test and fix it scores 87.1 (B).
+
+## Run locally
+**Offline, no key** (Docker, nothing else needed):
+```powershell
+docker build -t insightforge:local .
+docker run --rm -e PORT=9090 -p 127.0.0.1:9090:9090 insightforge:local   # open http://127.0.0.1:9090
 ```
+Or from source (Python 3.11+): `python -m venv .venv`, activate it, `pip install -r requirements.txt`, `streamlit run app.py`.
 
-The Streamlit runner routes each request by intent: data-quality/schema questions go to the robust loader (Data Scout), chart requests to the visualization path, and summaries to the analysis/report path. The full Orchestrator -> Data Scout -> Analyst -> Report Writer delegation chain runs via `adk web`.
-
----
-
-## Key Features
-
-### Real-World Data Ingestion (schema-agnostic)
-- Robust `data_loader` engine (`agents/data_loader.py`) that handles messy business files:
-  auto-detects **encoding** (charset-normalizer) and **delimiter** (comma/semicolon/tab/pipe),
-  tolerates **quoted fields with embedded newlines** and **ragged rows**, reads **multi-sheet Excel**,
-  and **chunks files over 100 MB**.
-- **Data-quality score (0-100)** across completeness, uniqueness, validity, and consistency, with a
-  letter grade and human-readable flags (missing data, duplicate rows, constant/junk columns).
-- Automatic type inference (numeric / datetime) with a 90%-agreement threshold to avoid false positives.
-- Exposed to agents and third parties as the `data_quality_report` tool (also over MCP), and surfaced
-  directly in the Streamlit chat: ask *"what's the data quality of this file?"* and get a formatted
-  score + schema table + flags.
-- Column-synonym resolution so natural questions ("revenue by product") map to real columns ("amount").
-
-### Multi-Agent System (Google ADK)
-- **Orchestrator Agent:** central router that interprets user intent and delegates to specialists.
-- **Data Scout:** loads and profiles data via `data_quality_report` and `analyze_csv`.
-- **Analyst:** statistical analysis and chart generation (bar / line / scatter).
-- **Report Writer:** converts findings into executive summaries (Key Findings / Risks / Recommendations).
-- Full delegation chain runnable in the ADK Dev UI via `adk web`.
-
-### MCP Server
-- Standalone MCP server (`mcp_server/server.py`) exposing all data tools via the Model Context Protocol.
-- Compatible with any MCP client (ADK, Claude Desktop, Cursor, custom implementations).
-- Tools: `analyze_csv_tool`, `generate_chart_tool`, and `data_quality_report_tool`, over JSON-RPC / stdio.
-
-### Security & Guardrails
-- Prompt-injection detection, per-session rate limiting, PII redaction, and output sanitization
-  (blocks script/iframe injection, dangerous shell/URL patterns, and credential leaks).
-- Path-traversal protection and file-extension whitelisting on all file access.
-
----
-
-## Tech Stack
-
-- **Agents:** Google ADK 2.x, Gemini 2.5 Flash
-- **LLM (chat path):** Groq (Llama 3.3 70B) primary, Gemini fallback
-- **Protocol:** Model Context Protocol (MCP)
-- **Data:** pandas, openpyxl, charset-normalizer
-- **Frontend:** Streamlit
-- **Viz:** matplotlib
-- **Testing:** pytest (67 tests)
-- **Deploy:** Docker, Google Cloud Run
-
----
-
-## Project Structure
-
+**Live, with your own Gemini key.** Put `GOOGLE_API_KEY` in an env file that is not in the repo and pass it at run time; never commit it:
+```powershell
+docker run --rm --env-file <path-to-your-env-file> -e PORT=9090 -p 127.0.0.1:9090:9090 insightforge:local
 ```
-insightforge/
-|- agents/
-|  |- orchestrator.py     # ADK router + sub-agents
-|  |- data_scout.py       # ingestion/profiling agent
-|  |- analyst.py          # analysis + charts agent
-|  |- report_writer.py    # executive summary agent
-|  |- data_loader.py      # robust real-world loader + quality score
-|  |- tools.py            # analyze_csv, generate_chart, data_quality_report
-|  |- runner.py           # Streamlit sync bridge + intent routing
-|  |- memory.py           # session persistence
-|- mcp_server/server.py   # MCP server (3 tools)
-|- security/guardrails.py # injection / rate-limit / sanitize / PII
-|- tests/                 # 67 pytest cases
-|- docs/                  # WRITEUP, VIDEO_SCRIPT, etc.
-|- app.py                 # Streamlit frontend
-|- dockerfile
-|- deployment/cloudbuild.yaml
-|- LICENSE                # CC BY 4.0
-|- sample_sales.csv
-```
+The default model is `gemini-3.5-flash-lite` (`GEMINI_MODEL` changes it). With no valid key the app falls back to Offline demo mode and says so. `DEPLOYMENT.md` lists every setting and the Cloud Run steps (not yet run against a real project).
 
----
+`adk web` from the repo root still opens the original LLM-routed Orchestrator.
 
-## Getting Started
-
-```bash
-git clone https://github.com/ameema28/insightforge.git
-cd insightforge
-python -m venv .venv
-# Windows: .venv\Scripts\activate    |    macOS/Linux: source .venv/bin/activate
-.venv\Scripts\activate
-pip install -r requirements.txt
-copy .env.example .env               # add your GROQ_API_KEY / GOOGLE_API_KEY
-streamlit run app.py
-```
-
----
-
-## Usage
-
-**Streamlit app:** upload a CSV/Excel file, then try:
-- `what's the data quality of this file?` -> Data Scout quality report (score + schema + flags)
-- `bar chart of revenue by product` -> chart
-- `summarize this file for a manager` -> executive summary
-
-**Multi-agent Dev UI:** `adk web`, select the `agents` app, then ask
-`analyze sample_sales.csv and write an executive summary` to watch the full delegation chain.
-
-**MCP server:** `python mcp_server/server.py` starts the stdio MCP server for third-party clients.
-
----
-
-## Security
-
-Every input passes through a defense-in-depth layer: prompt-injection detection, per-session rate
-limiting, PII redaction (emails/phones/SSNs), and output sanitization (script/iframe injection,
-dangerous commands, credential leaks). File access is whitelisted by extension and protected against
-path traversal. No API keys are stored in code; configuration is environment-driven.
-
----
-
-## Testing
-
-```bash
-python -m pytest -v
+**Tests** (no network, no keys):
+```powershell
+docker run --rm --network none -e COVERAGE_FILE=/tmp/.coverage -v "${PWD}\tests:/src/tests:ro" insightforge:local `
+  sh -c "cp -r /app /tmp/w && cp -r /src/tests /tmp/w/ && cd /tmp/w && python -m pytest -p no:cacheprovider --cov --cov-fail-under=70"
 ```
 
-67 tests pass, covering security guardrails, data tools, MCP protocol compliance, agent
-initialization, the multi-agent hierarchy, and the robust data loader.
+## Limitations
+- **Quality score validity.** Validity is the share of columns with a numeric or date type, so clean, text-heavy files score lower (for example 89.8 with 0 missing values on Superstore, reported by Amy).
+- **Spelling variants are flagged, not merged.** Merged records such as a "North;South" group are flagged too, not split.
+- **Currency text is flagged, not converted** (`$2307.51`, `1.200,50`). EU decimals are not parsed. Mixed date formats are not converted.
+- **First sheet only.** The sheet used is shown; a sheet picker is not built.
+- **The verifier checks numbers and the item they belong to, not reasoning.**
+- **Gemini free-tier limits.** For `gemini-3.5-flash-lite`: 15 requests/minute and 500 requests/day (checked by Amy on 11 Nov 2026; Google changes them). The app caps itself at 13 calls/minute and 400/day. Counters are in memory and reset when the instance restarts.
+- **Mobile layout** was checked in browser dev tools, not on a real device.
+- Offline mode answers from fixed templates; it is not a language model.
 
----
+## Credits
+Built by Ameema Rashid. Originally built as a Google ADK capstone project. `docs/WRITEUP.md` is the original capstone write-up.
 
-## Deployment
-
-```bash
-# Cloud Build
-gcloud builds submit --config deployment/cloudbuild.yaml
-
-# Or deploy directly
-gcloud run deploy insightforge --source . --region us-central1 --allow-unauthenticated \
-  --set-env-vars GROQ_API_KEY=your_groq_key,GOOGLE_API_KEY=your_google_key
-```
-
-Environment variables: `GROQ_API_KEY` (primary LLM), `GOOGLE_API_KEY` (ADK / Gemini).
-
----
-
-## Documentation
-
-| Document                  | Description                                            |
-| ------------------------- | ------------------------------------------------------ |
-| `docs/WRITEUP.md`         | Kaggle submission writeup (under 2,500 words)          |
-
----
-
-## License
-
-Licensed under **CC BY 4.0**, as required by the Kaggle competition rules. See `LICENSE`.
-
----
-
-## Team
-
-- **Ameema Rashid** — [@ameema28](https://github.com/ameema28)
-- **Ubaidullah Farooqui**
-
-Built for the **Kaggle AI Agents: Intensive Vibe Coding Capstone 2026** sponsored by Google.
+License: CC BY 4.0 (see `LICENSE`).
