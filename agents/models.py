@@ -59,6 +59,23 @@ class LoopSafeGemini(Gemini):
             self._loop_client = (loop, Gemini.api_client.func(self))
         return self._loop_client[1]
 
+    async def close_client(self) -> None:
+        """Close this model's client inside the loop that is using it.
+
+        Called by the pipeline before a question's loop ends. Without it the old
+        client is garbage-collected later, and google-genai's `__del__` schedules
+        its async close on the NEW loop, where the old connections belong to a
+        closed loop ("Task exception was never retrieved ... Event loop is
+        closed"). Closing is best effort and never raises.
+        """
+        cached, self._loop_client = self._loop_client, None
+        if cached is None:
+            return
+        try:
+            await cached[1].aclose()
+        except Exception:  # noqa: BLE001 - cleanup must not change the answer
+            pass
+
 
 def live_model() -> Gemini:
     return LoopSafeGemini(

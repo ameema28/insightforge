@@ -111,6 +111,20 @@ def test_dollar_amounts_escaped_and_chart_placeholder_hidden(monkeypatch):
     st.cache_resource.clear()
 
 
+def test_dollar_inside_inline_code_has_no_literal_backslash(monkeypatch):
+    st.cache_resource.clear()
+    said = "Flagged: `$2307.51` is currency text. East had $1,200."
+    monkeypatch.setattr(pipeline_mod, "InsightForgePipeline", _scripted_pipeline_factory(
+        pipeline_mod.InsightForgePipeline, analyst_text=said))
+    at = AppTest.from_file(APP, default_timeout=60).run()
+    at.button(key="sample_sample_sales.csv").click().run()
+    at.chat_input[0].set_value("Show revenue by region").run()
+    rest = at.session_state["messages"][-1]["card"]["rest"]
+    assert "`$2307.51`" in rest and r"\$2307" not in rest
+    assert r"East had \$1,200." in rest
+    st.cache_resource.clear()
+
+
 def test_injection_is_blocked_before_pipeline_with_a_friendly_reply(app, caplog):
     import json
     import logging

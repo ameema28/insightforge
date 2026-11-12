@@ -402,6 +402,7 @@ class InsightForgePipeline:
         self.trace = TracePlugin(mode)
         self.charts = ChartCapturePlugin()
         self.counter = CallCountPlugin()
+        self.models = dict(models or {})
         self.agent = build_pipeline(models, request_config)
         # Order matters: a plugin that returns a value stops later plugins for
         # that callback, so the tracer (always returns None) goes first, then
@@ -496,6 +497,19 @@ class InsightForgePipeline:
 
     async def _run_events(self, session_id, question, file_path, file_name, result,
                           invocation_ids) -> None:
+        try:
+            await self._run_events_inner(session_id, question, file_path, file_name, result,
+                                         invocation_ids)
+        finally:
+            # Close each live client in the loop that is about to end (also on
+            # errors and on the question time cap), see LoopSafeGemini.
+            for model in {id(m): m for m in self.models.values()}.values():
+                close = getattr(model, "close_client", None)
+                if close is not None:
+                    await close()
+
+    async def _run_events_inner(self, session_id, question, file_path, file_name, result,
+                                invocation_ids) -> None:
         self.ensure_session(session_id)
         # The model sees the file's display name only, never a server path.
         message = types.Content(

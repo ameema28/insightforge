@@ -100,6 +100,21 @@ CSS = """
 """
 
 
+_UNESCAPED_DOLLAR = re.compile(r"(?<!\\)\$")
+# fenced blocks first, then inline code spans (single line); an unclosed
+# backtick matches neither, so that text is treated as plain text
+_CODE_SPAN = re.compile(r"(```.*?```|`[^`\n]*`)", re.S)
+
+
+def escape_dollars(text: str) -> str:
+    """Escape `$` for st.markdown (so "$1,200 and $3,400" is not LaTeX), but
+    only outside code spans, where a backslash would be shown literally."""
+    parts = _CODE_SPAN.split(text or "")
+    # re.split with one group: odd items are the code spans
+    return "".join(p if i % 2 else _UNESCAPED_DOLLAR.sub(r"\\$", p)
+                   for i, p in enumerate(parts))
+
+
 def _md_inline(text: str) -> str:
     """Escape HTML, then allow **bold** only. `$` becomes an entity (no LaTeX)."""
     safe = html.escape(text or "", quote=True)

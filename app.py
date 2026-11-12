@@ -9,7 +9,6 @@ route), then a collapsed "How this was worked out" section.
 """
 
 import os
-import re
 import sys
 import uuid
 from pathlib import Path
@@ -56,6 +55,7 @@ from ui_helpers import (
     CSS,
     card_html,
     checks_line,
+    escape_dollars,
     example_prompts,
     file_bar,
     metrics_html,
@@ -277,19 +277,16 @@ def render_example_prompts() -> None:
                 st.rerun()
 
 
-_UNESCAPED_DOLLAR = re.compile(r"(?<!\\)\$")
-
-
 def clean_agent_text(text: str) -> str:
     """Make agent text safe to show with st.markdown.
 
     - Removes the chart placeholder the model sees instead of the image (a
       model told to return the tool output may repeat it word for word).
-    - Escapes `$`, so two amounts like "$1,200 and $3,400" aren't rendered
-      as a LaTeX formula.
+    - Escapes `$` (outside code spans), so two amounts like "$1,200 and
+      $3,400" aren't rendered as a LaTeX formula.
     """
     text = text.replace(CHART_PLACEHOLDER, "").strip() or "(chart shown below)"
-    return _UNESCAPED_DOLLAR.sub(r"\\$", text)
+    return escape_dollars(text)
 
 
 def clean_trace_text(text: str) -> str:
@@ -338,8 +335,8 @@ def build_card(result, note: str) -> tuple[str, dict]:
         st.warning("Output contained potentially unsafe content and was sanitized.")
     answer_raw, rest_raw = split_answer(raw)
     # card: HTML-escaped by card_html; rest: markdown with `$` escaped
-    answer = _UNESCAPED_DOLLAR.sub(r"\\$", answer_raw)
-    rest = _UNESCAPED_DOLLAR.sub(r"\\$", rest_raw)
+    answer = escape_dollars(answer_raw)
+    rest = escape_dollars(rest_raw)
     status = None if checks.replaced else (result.answer_check or {}).get("status")
     how = worked_out_md(result.route, result.steps, result.sections, result.answer_check,
                         result.superseded, clean=clean_trace_text)

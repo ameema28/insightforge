@@ -21,6 +21,17 @@ def test_split_answer():
     assert ui.split_answer("") == ("", "")
 
 
+def test_escape_dollars_only_outside_code_spans():
+    esc = ui.escape_dollars
+    assert esc("East $1,200 and West $3,400") == r"East \$1,200 and West \$3,400"
+    assert esc("amount `$2307.51` is text") == "amount `$2307.51` is text"  # no literal backslash
+    assert esc("`$5` costs $5") == r"`$5` costs \$5"
+    assert esc("```\nprice = $9\n```\nthen $9") == "```\nprice = $9\n```\nthen \\$9"
+    assert esc(r"already \$7 and $8") == r"already \$7 and \$8"  # no double escape
+    assert esc("an unclosed ` tick $4") == r"an unclosed ` tick \$4"  # strict: still escaped
+    assert esc("") == "" and esc(None) == ""
+
+
 def test_card_escapes_html_and_dollars_and_shows_badge_and_route():
     route = {"intent": "stats", "agents": ["data_scout", "analyst"]}
     html = ui.card_html("<script>x</script> **East** $1,600", "verified", route)

@@ -234,6 +234,46 @@ def test_loop_safe_gemini_answers_every_question(stub_gemini, sample_csv):
     assert {"analyze_csv", "group_breakdown"} <= set(tools)
 
 
+def _unretrieved(caplog):
+    return [r.getMessage() for r in caplog.records
+            if "never retrieved" in r.getMessage() or "Event loop is closed" in r.getMessage()]
+
+
+def test_old_client_is_closed_in_its_own_loop_no_unretrieved_task_exception(
+        stub_gemini, sample_csv, caplog):
+    """Item 0: the old client's async close used to run on the new loop and raise
+    "Task exception was never retrieved ... Event loop is closed" in the logs."""
+    import gc
+    import logging
+
+    pipe = _stub_pipeline(LoopSafeGemini, stub_gemini)
+    with caplog.at_level(logging.DEBUG):
+        finals = []
+        for q in (QUESTIONS[0], QUESTIONS[1], QUESTIONS[0]):
+            result = pipe.run("s", q, sample_csv)
+            assert result.sections
+            finals.append(result.sections[-1][1])
+            gc.collect()
+        gc.collect()
+    assert finals[0] == finals[2]  # closing the client changes no answer
+    assert _unretrieved(caplog) == []
+    # the question's client was closed before its loop ended
+    assert all(m._loop_client is None for m in pipe.models.values())
+
+
+def test_close_client_is_safe_without_a_client_and_never_raises():
+    m = LoopSafeGemini(model="gemini-3.5-flash-lite")
+    asyncio.run(m.close_client())  # nothing built yet
+
+    class Boom:
+        async def aclose(self):
+            raise RuntimeError("Event loop is closed")
+
+    m._loop_client = (None, Boom())
+    asyncio.run(m.close_client())  # swallowed
+    assert m._loop_client is None
+
+
 def test_live_models_are_loop_safe():
     assert all(isinstance(m, LoopSafeGemini) for m in models_mod.live_models().values())
 
