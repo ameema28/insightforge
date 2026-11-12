@@ -36,6 +36,10 @@ KEY_VARS = (
 def _no_keys(monkeypatch):
     for var in KEY_VARS:
         monkeypatch.delenv(var, raising=False)
+    # CI exports INSIGHTFORGE_OFFLINE=1, which forces offline mode. Tests that
+    # need live mode (fake key + scripted model) must not depend on it; tests
+    # of the flag itself set it explicitly.
+    monkeypatch.delenv("INSIGHTFORGE_OFFLINE", raising=False)
 
 
 @pytest.fixture(autouse=True)
