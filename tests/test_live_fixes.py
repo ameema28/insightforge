@@ -288,6 +288,74 @@ def test_routed_answer_is_never_replaced_by_the_scope_reply(sample_csv):
     assert checks.replaced == "prompt_leak"  # a leak is still hidden
 
 
+# --------------------------------------------------------------------------- #
+# L4: every agent row and tool row renders for live-shaped replies
+# --------------------------------------------------------------------------- #
+def _c(*parts):
+    return types.Content(role="model", parts=list(parts))
+
+
+def _call(name):
+    return types.Part(function_call=types.FunctionCall(name=name, args={"file_path": "f"}),
+                      thought_signature=b"sig")
+
+
+_T = types.Part.from_text
+_THOUGHT = types.Part(text="Thinking about the file...", thought=True)
+
+
+def _live_shaped_session(path):
+    """Text + function call in one response, thought parts, Gemini bullets
+    with literal '\\n', marker-only lines; 3 questions in one session."""
+    from security.guardrails import GlobalLlmBudget
+
+    scout = ScriptedLlm(script=[
+        _c(_THOUGHT, _T(text="I'll profile the file first."), _call("data_quality_report")),
+        _c(_T(text="Answer: The data quality score is 87.1/100.\n\n*   **Missing:** amount\n*")),
+        _c(_T(text=""), _call("data_quality_report")),
+        _c(_T(text="*   **Rows:** 270\\n*   **Columns:** 8\\n*   \\n**\\n*   **Score:** 87.1/100")),
+        _c(_call("data_quality_report")),
+        _c(_T(text="- score 87.1/100\n\n•\n")),
+    ], requests=[])
+    analyst = ScriptedLlm(script=[
+        _c(_T(text="Checking the totals."), _call("analyze_csv")),
+        _c(_T(text="Answer: East leads.\n\n*   East: 72,407.91\n*   ")),
+        _c(_call("analyze_csv")),
+        _c(_T(text="*   amount total 299,305.98\n*   East 72,407.91")),
+    ], requests=[])
+    writer = ScriptedLlm(script=[_c(_T(text="Answer: East leads the amount.\n- East"))],
+                         requests=[])
+    pipe = InsightForgePipeline(models={"data_scout": scout, "analyst": analyst,
+                                        "report_writer": writer}, mode="live",
+                                budget=GlobalLlmBudget(1000, 1000))
+    return [pipe.run("s", q, path) for q in (Q_QUALITY, Q_FIGURES, Q_SUMMARY)]
+
+
+def test_every_agent_and_tool_row_renders_in_live_mode(messy_csv):
+    import re
+
+    from ui_helpers import AGENT_LABELS
+
+    for r in _live_shaped_session(messy_csv):
+        md = worked_out_md(r.route, r.steps, r.sections, r.answer_check, r.superseded)
+        for agent in r.route["agents"]:
+            assert re.search(rf"\*\*{AGENT_LABELS[agent]}\*\* · [1-9]\d* model calls? · ", md), md
+        tools = [s["tool"] for s in r.steps if s["event"] == "tool"]
+        assert tools and all(f"  - tool `{t}` · " in md for t in tools), md
+        assert "\\n" not in md
+        # no line that is only a bullet / quote / emphasis marker
+        assert not re.search(r"^\s*(?:>\s*)?(?:[-*+•]\s*)?(?:\*\*|__)?\s*$",
+                             md.replace("\n\n", "\n"), re.M), md
+
+
+def test_live_scout_quote_is_one_bullet_per_line(messy_csv):
+    r = _live_shaped_session(messy_csv)[1]
+    md = worked_out_md(r.route, r.steps, r.sections, r.answer_check, r.superseded)
+    quoted = [ln for ln in md.splitlines() if ln.startswith("  >")]
+    assert quoted == ["  > - **Rows:** 270", "  > - **Columns:** 8", "  > - **Score:** 87.1/100",
+                      "  > (its reply is the answer above)"]
+
+
 def test_offline_pipeline_never_needs_the_backstop(messy_csv):
     from agents.pipeline import make_pipeline
 

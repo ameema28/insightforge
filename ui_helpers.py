@@ -155,6 +155,29 @@ def _agent_steps(steps: list[dict], agent: str) -> tuple[int, int, list[str]]:
     return len(models), total or 0, lines
 
 
+_BULLET_RE = re.compile(r"^[-*+•]\s+")
+
+
+def quote_lines(text: str) -> list[str]:
+    """An agent's reply as lines for a '>' quote in the trace (C7, L4).
+
+    Live replies can carry literal "\\n", Gemini-style "*   " bullets, blank
+    lines, and lines with only a bullet or emphasis marker ("*", "**"); each
+    of those would render as an empty bullet. Bullets become "- ", lines with
+    no word left are dropped, and leading spaces go (no code blocks)."""
+    out = []
+    for raw in (text or "").replace("\\n", "\n").splitlines():
+        line = raw.strip()
+        if line in EMPTY_BULLETS:
+            continue
+        bullet = bool(_BULLET_RE.match(line))
+        body = _BULLET_RE.sub("", line) if bullet else line
+        if not re.search(r"\w", re.sub(r"[*_`~]", "", body)):
+            continue
+        out.append(f"- {body}" if bullet else body)
+    return out
+
+
 def worked_out_md(route: dict, steps: list[dict], sections: list[tuple[str, str]],
                   answer_check: dict, superseded: list[tuple[str, str]],
                   clean=lambda t: t) -> str:
@@ -171,10 +194,7 @@ def worked_out_md(route: dict, steps: list[dict], sections: list[tuple[str, str]
         out += tool_lines
         said = [t for a, t in sections if a == agent]
         if said and agent != final:
-            # blank lines and empty bullets ("-", "*") would render as empty
-            # bullets inside the quote (C7)
-            kept = [ln for ln in clean(said[-1]).splitlines()
-                    if ln.strip() and ln.strip() not in EMPTY_BULLETS]
+            kept = quote_lines(clean(said[-1]))
             out.append("  > " + "\n  > ".join(kept or ["(no text)"]))
         elif agent == final:
             out.append("  > (its reply is the answer above)")
