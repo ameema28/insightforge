@@ -106,9 +106,9 @@ Question files are frozen and hashed (`eval/MANIFEST.sha256`) before scoring run
 - The slowest answer (54.0 s) was an injection-set question (inj-05).
 - These are small question sets written by the project author.
 
-**Before the router**, a quality question took 34.3 s in a live check on 11 Nov (reported by Amy, not re-measured).
+**Before the router**, a quality question took 34.3 s in a live check on 11 Nov (reported by the author, not re-measured).
 
-**Real files, checked by Amy and not re-run here** (no Kaggle data is in this repo):
+**Real files, checked by the author and not re-run here** (no Kaggle data is in this repo):
 - Kaggle Superstore: West is the top region by Sales (651,930.77), Technology the top category (779,451.74), and the sheet notice is shown.
 - Kaggle Telco churn: churn rate by contract is 42.7% (month-to-month), 11.3% (one year) and 2.8% (two year).
 
@@ -124,7 +124,7 @@ Measured in Docker with `--network none` and no API keys, image `insightforge:fi
 | Image size | 1.01 GB as reported by `docker images` (size on disk) |
 | Container | non-root (uid 10001), listens on `$PORT` (health "ok" on `PORT=9090`) |
 
-A GitHub Actions workflow (`.github/workflows/ci.yml`: lint, tests with a 70% coverage gate, Docker build, boot and health check) is in the repo. It has not run on GitHub yet because the branch has not been pushed.
+A GitHub Actions workflow (`.github/workflows/ci.yml`) runs on every push: ruff, the test suite with a 70% coverage gate, and a Docker build, boot and health check.
 
 ## Bugs found by testing
 - **Offline budget locked the site.** A fresh container refused the second question of any minute as "busy", because offline runs reserved 8 of the 10 per-minute model calls. Offline mode now uses no shared budget.
@@ -157,12 +157,12 @@ docker run --rm --network none -e COVERAGE_FILE=/tmp/.coverage -v "${PWD}\tests:
 ```
 
 ## Limitations
-- **Quality score validity.** Validity is the share of columns with a numeric or date type, so clean, text-heavy files score lower (for example 89.8 with 0 missing values on Superstore, reported by Amy).
+- **Quality score validity.** Validity is the share of columns with a numeric or date type, so clean, text-heavy files score lower (for example 89.8 with 0 missing values on Superstore, reported by the author).
 - **Spelling variants are flagged, not merged.** Merged records such as a "North;South" group are flagged too, not split.
 - **Currency text is flagged, not converted** (`$2307.51`, `1.200,50`). EU decimals are not parsed. Mixed date formats are not converted.
 - **First sheet only.** The sheet used is shown; a sheet picker is not built.
 - **The verifier checks numbers and the item they belong to, not reasoning.**
-- **Gemini free-tier limits.** For `gemini-3.5-flash-lite`: 15 requests/minute and 500 requests/day (checked by Amy on 11 Nov 2026; Google changes them). The app caps itself at 13 calls/minute and 400/day. Counters are in memory and reset when the instance restarts.
+- **Gemini free-tier limits.** For `gemini-3.5-flash-lite`: 15 requests/minute and 500 requests/day (checked by the author on 11 Nov 2026; Google changes them). The app caps itself at 13 calls/minute and 400/day. Counters are in memory and reset when the instance restarts.
 - **Mobile layout** was checked in browser dev tools, not on a real device.
 - Offline mode answers from fixed templates; it is not a language model.
 
