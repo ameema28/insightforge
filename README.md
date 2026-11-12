@@ -40,7 +40,7 @@ flowchart TD
     V --> OG["Output guardrails<br/>prompt leak, scope, sanitizer, PII"]
     OG --> C["Answer card"]
     SC --> C
-    V -.->|"still fails after one retry (live)"| FB["Direct calculation<br/>labelled fallback"]
+    V -.->|"retry failed"| FB["Direct calculation<br/>labelled fallback"]
     FB --> OG
     OFF["Offline stand-in models<br/>no API key"] -.->|"replace Gemini, same steps"| F
 ```
