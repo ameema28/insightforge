@@ -100,6 +100,81 @@ def test_function_calling_is_forced_on_the_first_call_only(messy_csv):
     assert all(_mode(r) is None for r in writer.requests)  # the Writer has no tools
 
 
+# --------------------------------------------------------------------------- #
+# L2: figures from no tool call this question -> unverified -> A3 fallback
+# --------------------------------------------------------------------------- #
+def _live(scout_script, analyst_script, writer_script):
+    models = {"data_scout": ScriptedLlm(script=scout_script, requests=[]),
+              "analyst": ScriptedLlm(script=analyst_script, requests=[]),
+              "report_writer": ScriptedLlm(script=writer_script, requests=[])}
+    return InsightForgePipeline(models=models, mode="live")
+
+
+def _fallback(pipe, question, path):
+    from agents.pipeline import make_pipeline, run_with_fallback
+
+    return run_with_fallback(pipe, lambda: make_pipeline("offline"), "s", question, path)
+
+
+def test_summary_whose_retry_drops_every_figure_falls_back(messy_csv):
+    """Amy's run: the draft fails the check, the retry has no figures."""
+    from agents.models import UNVERIFIABLE_NOTE
+    from agents.router import SCOPE_REPLY
+
+    pipe = _live([fn_call("data_quality_report", file_path="f"), text("profile")],
+                 [fn_call("analyze_csv", file_path="f"), text("figures")],
+                 [text("Answer: The total amount is 123,456.78, led by East."),
+                  text("Answer: Sales look healthy overall.")])
+    result, note = _fallback(pipe, Q_SUMMARY, messy_csv)
+    assert note == UNVERIFIABLE_NOTE
+    assert result.answer_check["status"] == "verified"  # the offline answer
+    assert SCOPE_REPLY not in result.text
+
+
+def test_unverifiable_when_the_retry_has_no_figures(messy_csv):
+    pipe = _live([fn_call("data_quality_report", file_path="f"), text("profile")],
+                 [fn_call("analyze_csv", file_path="f"), text("figures")],
+                 [text("Answer: The total amount is 123,456.78."),
+                  text("Answer: Sales look healthy overall.")])
+    r = pipe.run("s", Q_SUMMARY, messy_csv)
+    assert r.answer_check["retried"] and r.answer_check["status"] == "no_figures"
+    assert r.answer_check["unverifiable"]
+
+
+def test_skipped_chart_is_unverifiable_and_falls_back_to_a_drawn_chart(messy_csv):
+    from agents.models import UNVERIFIABLE_NOTE
+
+    pipe = _live([fn_call("data_quality_report", file_path="f"), text("profile")],
+                 [text("Answer: East has the highest amount.")], [text("unused")])
+    r = pipe.run("s", "Show a chart of amount by region", messy_csv)
+    assert r.answer_check["unverifiable"] and r.answer_check["missing_tools"] == 1
+    result, note = _fallback(pipe, "Show a chart of amount by region", messy_csv)
+    assert note == UNVERIFIABLE_NOTE and result.images
+
+
+def test_failed_backstop_leaves_the_answer_unverifiable(messy_csv, monkeypatch):
+    import agents.flow as flow
+
+    def boom(*a, **k):
+        raise RuntimeError("tool failed")
+
+    monkeypatch.setattr(flow, "run_backstop", boom)
+    pipe = _live([text("Rows: 270 | Columns: 8 | Quality Score: 87.1/100")],
+                 [text("- East 72,407.91")], [text(AMY_DRAFT)])
+    r = pipe.run("s", Q_SUMMARY, messy_csv)
+    assert r.backstops == []
+    assert r.answer_check["unverifiable"] and r.answer_check["missing_tools"] == 2
+
+
+def test_evidence_ignores_state_from_an_earlier_question():
+    from agents.flow import InsightForgeFlow
+
+    # evidence() takes only what this question's tools wrote; there is no
+    # session-state argument any more, so an earlier question can't leak in
+    assert InsightForgeFlow.evidence({}) == [{}, {}]
+    assert InsightForgeFlow.evidence({"evidence": ["East: 1.00"]})[0] == "East: 1.00"
+
+
 def test_offline_pipeline_never_needs_the_backstop(messy_csv):
     from agents.pipeline import make_pipeline
 

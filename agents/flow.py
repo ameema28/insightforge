@@ -100,12 +100,12 @@ class InsightForgeFlow(BaseAgent):
                 yield event
 
     @staticmethod
-    def evidence(seen: dict, ctx: InvocationContext) -> list:
-        """This question's tool outputs (as the model saw them) + structured results."""
-        def get(key):
-            return seen.get(key, ctx.session.state.get(key))
-
-        return [*(get("evidence") or []), get("scout_result") or {}, get("analyst_result") or {}]
+    def evidence(seen: dict) -> list:
+        """This question's tool outputs (as the model saw them) + structured
+        results: only what tools wrote during this question (L2), never
+        session state from an earlier one."""
+        return [*(seen.get("evidence") or []), seen.get("scout_result") or {},
+                seen.get("analyst_result") or {}]
 
     async def _run_async_impl(self, ctx: InvocationContext) -> AsyncGenerator[Event, None]:
         started = time.perf_counter()
@@ -148,7 +148,7 @@ class InsightForgeFlow(BaseAgent):
         def get(key):
             return seen.get(key, ctx.session.state.get(key))
 
-        evidence = self.evidence(seen, ctx)
+        evidence = self.evidence(seen)
         head, extra = headline(route.intent, question, (get("scout_result") or {}).get("roles")
                                or roles, evidence, ctx.session.state.get("file_path"),
                                ctx.session.state.get("file_name"),
@@ -181,10 +181,17 @@ class InsightForgeFlow(BaseAgent):
             final = final_text(reply)
             check = verify(final, evidence, question)
             spent += time.perf_counter() - t0
+        # L2: a route tool that never ran this question (not even by the
+        # backstop) leaves nothing to check the answer against
+        missing = [t for a, t in REQUIRED_TOOLS.get(route.intent, {}).items()
+                   if (a, t) not in ran]
         yield state_event(self.name, ctx.invocation_id, {
             "answer_check": {**check.as_dict(), "retried": retried,
-                             # A3: still failing after the one retry
-                             "unverifiable": retried and check.status == "unverified",
+                             # A3: still failing after the one retry, or the
+                             # retry dropped every figure instead (L2)
+                             "unverifiable": bool(missing)
+                             or (retried and check.status != "verified"),
+                             "missing_tools": len(missing),
                              "ms": int(round(spent * 1000))},
             "final_answer": final,
             "evidence": [str(e) for e in evidence if isinstance(e, str)],

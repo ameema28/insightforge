@@ -78,7 +78,7 @@ def test_bad_then_good_answer_is_retried_once_and_verified(sample_csv, caplog):
                                                      sample_csv)
     assert {k: v for k, v in result.answer_check.items() if k != "ms"} == {
         "status": "verified", "checked": 2, "unmatched": [], "misattributed": [],
-        "retried": True, "unverifiable": False}
+        "retried": True, "unverifiable": False, "missing_tools": 0}
     assert isinstance(result.answer_check["ms"], int)
     assert result.sections[-1] == ("analyst", "Answer: East has the highest total Revenue "
                                               "(1,600.00).\n- East: 1,600.00 total Revenue")
