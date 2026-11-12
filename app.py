@@ -331,7 +331,8 @@ def build_card(result, note: str) -> tuple[str, dict]:
     # Output guardrails (D1-D3): prompt leak, scope, sanitizer, PII.
     columns = file_roles(st.session_state.file_path).get("columns", [])
     raw, checks = guard_answer(raw, result.answer_check, result.evidence, columns,
-                               session_hash(st.session_state.session_id), MODE)
+                               session_hash(st.session_state.session_id), MODE,
+                               st.session_state.file_path)
     if not checks.sanitizer:
         st.warning("Output contained potentially unsafe content and was sanitized.")
     answer_raw, rest_raw = split_answer(raw)

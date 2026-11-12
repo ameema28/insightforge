@@ -139,13 +139,23 @@ def check_output(text: str, answer_check: Optional[dict], columns: Iterable[str]
     return cleaned, checks
 
 
+def scope_values(evidence: Iterable[str], file_path: Optional[str] = None) -> list[str]:
+    """Values an answer may name to count as about the file: group items the
+    tools printed this question, plus the file's own group values (L5), so a
+    summary naming East or SSD without a figure is in scope."""
+    from agents.columns import file_group_values
+
+    return list(dict.fromkeys([*evidence_items(evidence), *file_group_values(file_path)]))
+
+
 def guard_answer(text: str, answer_check: Optional[dict], evidence: Iterable[str],
-                 columns: Iterable[str], session: str = "", mode: str = "") -> tuple[str, OutputChecks]:
+                 columns: Iterable[str], session: str = "", mode: str = "",
+                 file_path: Optional[str] = None) -> tuple[str, OutputChecks]:
     """check_output() for a pipeline answer, logging each replacement by check
     name only: {"event": "guardrail", "check": "prompt_leak", ...}."""
     from agents.tracing import log_step
 
-    shown, checks = check_output(text, answer_check, columns, evidence_items(evidence))
+    shown, checks = check_output(text, answer_check, columns, scope_values(evidence, file_path))
     if checks.replaced:
         log_step({"event": "guardrail", "agent": "output_guardrail", "status": "blocked",
                   "check": checks.replaced, "mode": mode, "session": session})

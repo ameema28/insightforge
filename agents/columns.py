@@ -228,6 +228,31 @@ def file_roles(path: Optional[str]) -> dict:
         return {}
 
 
+@lru_cache(maxsize=32)
+def _group_values_cached(path: str, mtime: float, size: int, limit: int) -> tuple:
+    from agents.data_loader import load_dataframe
+
+    df = load_dataframe(path)[0]
+    out: list[str] = []
+    for col in group_columns(df):
+        vals = [str(v).strip() for v in pd.unique(df[col].dropna())[:limit]]
+        out += [v for v in vals if len(v) >= 3 and not v.replace(".", "").isdigit()]
+    return tuple(dict.fromkeys(out))
+
+
+def file_group_values(path: Optional[str], limit: int = 50) -> list[str]:
+    """Distinct values of the file's group columns (first `limit` per column,
+    3+ characters, not plain numbers), e.g. regions and products. Used by the
+    output scope check (L5). [] if unreadable."""
+    import os
+
+    try:
+        st = os.stat(path)  # type: ignore[arg-type]
+        return list(_group_values_cached(path, st.st_mtime, st.st_size, limit))
+    except Exception:
+        return []
+
+
 def positive_label(s: pd.Series) -> str:
     """The value counted as 'yes' in a flag column, as it appears in the data."""
     for v in pd.unique(s.dropna()):

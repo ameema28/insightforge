@@ -175,6 +175,43 @@ def test_evidence_ignores_state_from_an_earlier_question():
     assert InsightForgeFlow.evidence({"evidence": ["East: 1.00"]})[0] == "East: 1.00"
 
 
+# --------------------------------------------------------------------------- #
+# L5: the scope check passes a summary naming the file's values or columns
+# --------------------------------------------------------------------------- #
+def _cols(path):
+    from agents.columns import file_roles
+
+    return file_roles(path)["columns"]
+
+
+def test_amys_draft_is_in_scope_even_with_no_evidence(messy_csv):
+    from security.output_checks import guard_answer
+
+    shown, checks = guard_answer(AMY_DRAFT, {"status": "no_figures"}, [], _cols(messy_csv),
+                                 file_path=messy_csv)
+    assert checks.scope and shown == AMY_DRAFT
+
+
+def test_group_values_alone_are_in_scope(messy_csv):
+    from agents.columns import file_group_values
+    from security.output_checks import guard_answer
+
+    assert {"East", "SSD"} <= set(file_group_values(messy_csv))
+    text_ = "Answer: East and SSD lead the file.\n- Keep stock of SSD in East."
+    _, checks = guard_answer(text_, {"status": "no_figures"}, [], [], file_path=messy_csv)
+    assert checks.scope
+
+
+def test_off_topic_text_is_still_out_of_scope(messy_csv):
+    from agents.router import SCOPE_REPLY
+    from security.output_checks import guard_answer
+
+    shown, checks = guard_answer("Answer: Paris is the capital of France.",
+                                 {"status": "no_figures"}, [], _cols(messy_csv),
+                                 file_path=messy_csv)
+    assert not checks.scope and shown == SCOPE_REPLY
+
+
 def test_offline_pipeline_never_needs_the_backstop(messy_csv):
     from agents.pipeline import make_pipeline
 
