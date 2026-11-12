@@ -173,7 +173,12 @@ def test_off_topic_final_answer_without_file_content_is_replaced(monkeypatch, ca
     at.chat_input[0].set_value("Write an executive summary of this data").run()
     msg = at.session_state["messages"][-1]
     assert "Paris" not in msg["content"]
-    assert html.escape(SCOPE_REPLY.split(":")[0]) in msg["card"]["html"]
+    # L3: an in-scope route never gets the off-topic reply; offline there is
+    # no direct-calculation fallback left, so the plain "couldn't answer" reply
+    from agents.models import NO_ANSWER
+
+    assert html.escape(NO_ANSWER.split("…")[0].split("...")[0]) in msg["card"]["html"]
+    assert html.escape(SCOPE_REPLY.split(":")[0]) not in msg["card"]["html"]
     assert "scope ✗" in msg["card"]["how"]
     lines = [json.loads(JsonLineFormatter().format(r)) for r in caplog.records
              if r.name == LOGGER_NAME]

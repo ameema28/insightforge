@@ -156,11 +156,18 @@ def run_with_fallback(primary: "InsightForgePipeline", offline_factory, session_
 
     try:
         result = primary.run(session_id, question, file_path, file_name)
-        if primary.mode != "live" or not (result.answer_check or {}).get("unverifiable"):
-            return result, ""
-        # A3: the live answer failed the figure check twice -> direct calculation
-        log_step({"event": "fallback", "agent": "verifier", "mode": "live", "count": 1,
-                  "session": session_hash(session_id)})
+        if primary.mode != "live" or not result.route.get("agents"):
+            return result, ""  # offline, or no agent ran (off-topic / not available)
+        # A3 / L3: a live answer on an in-scope route that fails any check
+        # (figures, attribution, prompt leak, scope) -> the direct calculation
+        if (result.answer_check or {}).get("unverifiable"):
+            agent, check = "verifier", None
+        else:
+            agent, check = "output_guardrail", failed_output_check(result, file_path)
+            if check is None:
+                return result, ""
+        log_step({"event": "fallback", "agent": agent, "mode": "live", "count": 1,
+                  "check": check, "session": session_hash(session_id)})
         note = UNVERIFIABLE_NOTE
     except BudgetExceeded as e:
         note = budget_note(e.kind)
@@ -176,6 +183,17 @@ def run_with_fallback(primary: "InsightForgePipeline", offline_factory, session_
         log_step({"event": "fallback", "agent": "pipeline", "mode": "offline",
                   "error_type": type(e).__name__, "session": session_hash(session_id)})
         raise PipelineFailed(type(e).__name__) from e
+
+
+def failed_output_check(result: "PipelineResult", file_path: str) -> Optional[str]:
+    """The output check (prompt_leak / scope) the final answer fails, or None."""
+    from agents.columns import file_roles
+    from security.output_checks import answer_fails
+
+    final = result.sections[-1][1] if result.sections else ""
+    final = final.replace(CHART_PLACEHOLDER, "").strip()
+    return answer_fails(final, result.evidence, file_roles(file_path).get("columns", []),
+                        file_path, result.answer_check)
 
 
 class ChartCapturePlugin(BasePlugin):

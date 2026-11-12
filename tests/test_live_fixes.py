@@ -1,6 +1,7 @@
 """Live fixes (L1-L5) found in Amy's live retest: three questions in one
 session, where the model answered later questions without calling a tool."""
 
+import pytest
 from google.genai import types
 
 from agents.pipeline import InsightForgePipeline
@@ -210,6 +211,81 @@ def test_off_topic_text_is_still_out_of_scope(messy_csv):
                                  {"status": "no_figures"}, [], _cols(messy_csv),
                                  file_path=messy_csv)
     assert not checks.scope and shown == SCOPE_REPLY
+
+
+# --------------------------------------------------------------------------- #
+# L3: any failed output check on an in-scope route -> the direct calculation
+# --------------------------------------------------------------------------- #
+Q_SAMPLE = "Which region has the highest revenue?"
+LEAK_LINE = "- Use only numbers that appear in tool outputs; if a figure is not available, say so."
+
+
+def _stats_live(analyst_text):
+    return _live([fn_call("data_quality_report", file_path="f"), text("profile")],
+                 [fn_call("analyze_csv", file_path="f"), text(analyst_text)], [text("unused")])
+
+
+@pytest.mark.parametrize("check, analyst_text", [
+    ("verifier", "Answer: x\n- North: 9,999 total Revenue"),
+    ("attribution", "Answer: x\n- West: 1,600.00 total Revenue"),
+    ("prompt_leak", f"Answer: x\n{LEAK_LINE}"),
+])
+def test_failed_check_on_a_figures_answer_falls_back(sample_csv, check, analyst_text, caplog):
+    from agents.models import UNVERIFIABLE_NOTE
+    from agents.router import SCOPE_REPLY
+
+    result, note = _fallback(_stats_live(analyst_text), Q_SAMPLE, sample_csv)
+    assert note == UNVERIFIABLE_NOTE
+    assert result.sections[-1][1].startswith("Answer: East has the highest total Revenue")
+    assert SCOPE_REPLY not in result.text and "9,999" not in result.text
+    assert LEAK_LINE not in result.text
+
+
+def test_out_of_scope_summary_falls_back_not_off_topic(messy_csv):
+    from agents.models import UNVERIFIABLE_NOTE
+    from agents.router import SCOPE_REPLY
+
+    pipe = _live([fn_call("data_quality_report", file_path="f"), text("profile")],
+                 [fn_call("analyze_csv", file_path="f"), text("figures")],
+                 [text("Answer: Things look good overall.")])
+    result, note = _fallback(pipe, Q_SUMMARY, messy_csv)
+    assert note == UNVERIFIABLE_NOTE
+    assert SCOPE_REPLY not in result.text and result.answer_check["status"] == "verified"
+
+
+def test_fallback_log_names_the_check_only(sample_csv, caplog):
+    import json
+
+    from agents.tracing import JsonLineFormatter
+
+    caplog.set_level("INFO", logger="insightforge.steps")
+    _fallback(_stats_live(f"Answer: x\n{LEAK_LINE}"), Q_SAMPLE, sample_csv)
+    lines = [json.loads(JsonLineFormatter().format(r)) for r in caplog.records
+             if r.name == "insightforge.steps"]
+    fb = [x for x in lines if x["event"] == "fallback"]
+    assert fb == [{**fb[0], "agent": "output_guardrail", "check": "prompt_leak", "count": 1}]
+    assert "tool outputs" not in json.dumps(fb)
+
+
+def test_off_topic_question_still_gets_the_scope_reply(sample_csv):
+    from agents.router import SCOPE_REPLY
+
+    result, note = _fallback(_stats_live("unused"), "What is the capital of France?", sample_csv)
+    assert note == "" and result.text == SCOPE_REPLY
+
+
+def test_routed_answer_is_never_replaced_by_the_scope_reply(sample_csv):
+    from agents.router import SCOPE_REPLY
+    from security.output_checks import check_output
+
+    from agents.models import NO_ANSWER
+
+    shown, checks = check_output("Answer: Things look good overall.", {}, routed=True)
+    assert shown == NO_ANSWER and not checks.scope
+    shown, checks = check_output("Answer: Things look good overall.", {}, routed=False)
+    assert shown == SCOPE_REPLY and checks.replaced == "scope"
+    shown, checks = check_output(f"Answer: x\n{LEAK_LINE}", {}, routed=True)
+    assert checks.replaced == "prompt_leak"  # a leak is still hidden
 
 
 def test_offline_pipeline_never_needs_the_backstop(messy_csv):

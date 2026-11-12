@@ -119,8 +119,14 @@ class OutputChecks:
 
 
 def check_output(text: str, answer_check: Optional[dict], columns: Iterable[str] = (),
-                 values: Iterable[str] = ()) -> tuple[str, OutputChecks]:
-    """(text to show, checks) for one final answer."""
+                 values: Iterable[str] = (), routed: bool = False) -> tuple[str, OutputChecks]:
+    """(text to show, checks) for one final answer.
+
+    `routed`: the router sent the question to agents (an in-scope route). Its
+    answer is never swapped for the off-topic reply (L3). A live answer that
+    fails a check has already been replaced by the direct calculation
+    (run_with_fallback); if an answer still fails here (offline, or the
+    fallback itself), the plain "couldn't answer" reply is shown instead."""
     ac = answer_check or {}
     checks = OutputChecks(figures=not ac.get("unmatched"),
                           attribution=not ac.get("misattributed"))
@@ -128,10 +134,11 @@ def check_output(text: str, answer_check: Optional[dict], columns: Iterable[str]
         checks.prompt_leak, checks.replaced = False, "prompt_leak"
         text = LEAK_REPLY
     elif not in_scope(text, columns, values, ac.get("status") == "verified"):
+        from agents.models import NO_ANSWER
         from agents.router import SCOPE_REPLY
 
         checks.scope, checks.replaced = False, "scope"
-        text = SCOPE_REPLY
+        text = NO_ANSWER if routed else SCOPE_REPLY
     cleaned, flagged = output_sanitizer.sanitize(text)
     checks.sanitizer = not flagged
     checks.pii = _redact_pii(text) == text  # nothing left for the output PII filter
@@ -148,14 +155,29 @@ def scope_values(evidence: Iterable[str], file_path: Optional[str] = None) -> li
     return list(dict.fromkeys([*evidence_items(evidence), *file_group_values(file_path)]))
 
 
+def answer_fails(text: str, evidence: Iterable[str], columns: Iterable[str],
+                 file_path: Optional[str] = None, answer_check: Optional[dict] = None
+                 ) -> Optional[str]:
+    """The name of the first output check a final answer fails
+    ("prompt_leak" or "scope"), or None. No text is returned or logged."""
+    if prompt_leak(text):
+        return "prompt_leak"
+    verified = (answer_check or {}).get("status") == "verified"
+    if not in_scope(text, columns, scope_values(evidence, file_path), verified):
+        return "scope"
+    return None
+
+
 def guard_answer(text: str, answer_check: Optional[dict], evidence: Iterable[str],
                  columns: Iterable[str], session: str = "", mode: str = "",
-                 file_path: Optional[str] = None) -> tuple[str, OutputChecks]:
+                 file_path: Optional[str] = None, routed: bool = False
+                 ) -> tuple[str, OutputChecks]:
     """check_output() for a pipeline answer, logging each replacement by check
     name only: {"event": "guardrail", "check": "prompt_leak", ...}."""
     from agents.tracing import log_step
 
-    shown, checks = check_output(text, answer_check, columns, scope_values(evidence, file_path))
+    shown, checks = check_output(text, answer_check, columns, scope_values(evidence, file_path),
+                                 routed)
     if checks.replaced:
         log_step({"event": "guardrail", "agent": "output_guardrail", "status": "blocked",
                   "check": checks.replaced, "mode": mode, "session": session})
