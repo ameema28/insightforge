@@ -10,7 +10,9 @@ it writes ONE JSON line to stdout (Cloud Run sends stdout to Cloud Logging):
 
 Events: "agent", "model", "tool"; "route" (agent "router", `route` = the
 intent, e.g. "stats"); "verify" (status "verified" / "unverified" /
-"no_figures"; never the numbers or text); "guardrail" (status "blocked").
+"no_figures"; never the numbers or text); "guardrail" (status "blocked");
+"tool_backstop" (agent + tool names only: the flow ran a route tool the
+agent skipped).
 
 Only these fields are logged. Never logged: API keys, prompts, model
 responses, tool arguments (file paths), tool results, or data rows. The

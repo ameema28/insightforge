@@ -100,7 +100,10 @@ def test_refused_question_makes_no_model_call(sample_csv):
 
 def _scripted_models():
     def file_in(req):
-        return req.contents[0].parts[0].text.split("(File:")[1].rsplit(")", 1)[0].strip()
+        # the user message, or (an agent after another agent) its instruction
+        from agents.offline_llm import _current_turn
+
+        return _current_turn(req)[1]
 
     return {
         "data_scout": ScriptedLlm(script=[

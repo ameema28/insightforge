@@ -38,6 +38,7 @@ from google.adk.sessions import InMemorySessionService
 from google.genai import types
 
 from agents.analyst import build_analyst
+from agents.answers import CHART_PLACEHOLDER
 from agents.data_scout import build_data_scout
 from agents.flow import FLOW_NAME, InsightForgeFlow
 from agents.pipeline_prompts import PIPELINE_SUFFIX
@@ -59,10 +60,9 @@ ROUTER = "router"  # section label for the flow's own scope reply
 QUESTION_STATE_KEYS = (
     "question", "file_path", "file_name", "route", "scout_result", "analyst_result",
     "evidence", "scout_handoff", "analyst_handoff", "scout_task", "analyst_task",
-    "writer_task", "verifier_feedback", "answer_check", "final_answer",
+    "writer_task", "verifier_feedback", "answer_check", "final_answer", "tool_backstop",
 )
 IMAGE_PREFIX = "data:image/png;base64,"
-CHART_PLACEHOLDER = "Chart generated and shown to the user. (Image omitted from model context.)"
 
 
 def build_pipeline(models: Optional[dict[str, Any]] = None,
@@ -75,14 +75,18 @@ def build_pipeline(models: Optional[dict[str, Any]] = None,
     """
     m = models or {}
     extra = {"generate_content_config": request_config} if request_config is not None else {}
+    # No agent sees earlier questions (L1): with include_contents="none" ADK
+    # sends only the current turn (from the user message, or from the last
+    # reply of another agent, plus this agent's own tool calls). The Analyst
+    # and Writer read the question and the earlier agents' findings from
+    # session state (see agents/handoff.py), not the transcript.
     return InsightForgeFlow(
         name=FLOW_NAME,
         sub_agents=[
-            build_data_scout(m.get("data_scout"), PIPELINE_SUFFIX["data_scout"], **extra),
+            build_data_scout(m.get("data_scout"), PIPELINE_SUFFIX["data_scout"],
+                             include_contents="none", **extra),
             build_analyst(m.get("analyst"), PIPELINE_SUFFIX["analyst"],
-                          extra_tools=[group_breakdown], **extra),
-            # The Writer reads the question and the earlier agents' findings
-            # from session state (see agents/handoff.py), not the transcript.
+                          extra_tools=[group_breakdown], include_contents="none", **extra),
             build_report_writer(m.get("report_writer"), PIPELINE_SUFFIX["report_writer"],
                                 include_contents="none", **extra),
         ],
@@ -247,10 +251,19 @@ def allowed_tools(state, agent: str) -> Optional[tuple[str, ...]]:
     return ROUTE_TOOLS[intent].get(agent, ())
 
 
+def has_tool_result(llm_request) -> bool:
+    """Whether the request already carries a tool result (this agent's turn)."""
+    return any(p.function_response for c in llm_request.contents or [] for p in c.parts or [])
+
+
 class ToolScopePlugin(BasePlugin):
     """Each agent sees and can call only its own tools on the current route.
 
     - before the model call: tool declarations outside the scope are removed;
+      on the agent's first model call of a question (no tool result in the
+      request yet) function calling is set to mode ANY, limited to the
+      route's tools, so the model must call one of them before it replies
+      (L1). Later calls keep the default mode, so the model can answer;
     - before a tool call: an out-of-scope call gets an error result instead of
       running;
     - a call to a tool that doesn't exist at all (a hallucinated name, which
@@ -281,6 +294,11 @@ class ToolScopePlugin(BasePlugin):
             if tool.function_declarations:
                 kept.append(tool)
         config.tools = kept or None
+        names = [d.name for t in kept for d in (getattr(t, "function_declarations", None) or [])]
+        if names and not has_tool_result(llm_request):
+            config.tool_config = types.ToolConfig(
+                function_calling_config=types.FunctionCallingConfig(
+                    mode=types.FunctionCallingConfigMode.ANY, allowed_function_names=names))
         return None
 
     async def before_tool_callback(self, *, tool, tool_args, tool_context):
@@ -336,6 +354,9 @@ class PipelineResult:
     superseded: list[tuple[str, str]] = field(default_factory=list)
     # tool outputs as the model saw them (redacted); in memory only, never logged
     evidence: list[str] = field(default_factory=list)
+    # route tools the flow ran in code because the agent skipped them (L1):
+    # [{"agent": ..., "tool": ...}]
+    backstops: list[dict] = field(default_factory=list)
 
     @property
     def text(self) -> str:
@@ -489,6 +510,11 @@ class InsightForgePipeline:
                     if result.sections[i][0] == final:
                         result.superseded.append(result.sections.pop(i))
                         break
+            for b in (delta.get("tool_backstop") or [])[len(result.backstops):]:
+                # names only: no arguments, no data
+                result.backstops.append(dict(b))
+                self.trace.record(event.invocation_id, session_id, event="tool_backstop",
+                                  agent=b["agent"], tool=b["tool"])
             if delta.get("evidence"):
                 result.evidence = [str(e) for e in delta["evidence"]]
             if delta.get("final_answer"):

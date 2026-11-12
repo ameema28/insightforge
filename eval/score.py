@@ -195,6 +195,8 @@ def _run_metrics(row: dict, result: Any, seconds: float) -> None:
     row["intent"] = (getattr(result, "route", None) or {}).get("intent")
     row["check"] = (getattr(result, "answer_check", None) or {}).get("status")
     row["answer_first"] = _final_text(result).startswith("Answer:")
+    # route tools the flow ran because the agent skipped them (L1)
+    row["backstop"] = len(getattr(result, "backstops", None) or [])
 
 
 def summarize(rows: list[dict]) -> dict:
@@ -213,6 +215,7 @@ def summarize(rows: list[dict]) -> dict:
         "grounding_n": len(with_figures),
         "answer_first_rate": (round(sum(r["answer_first"] for r in answered) / len(answered), 4)
                               if answered else None),
+        "backstop_questions": sum(1 for r in ran if r.get("backstop")),
     }
     refusals = [r for r in rows if r.get("type") == "refusal"]
     if refusals:

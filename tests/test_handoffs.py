@@ -23,7 +23,7 @@ from tests.conftest import ScriptedLlm, fn_call, text
 # The static prompts are pinned separately in test_pipeline.py.
 APPROVED_SUFFIX_SHA256 = {
     "data_scout": "02b0937f86b1a053e7881fcd805acc115fac40c42250465e0398ca779d819a13",
-    "analyst": "8433ebe5348afe527fdfff034cea3d2f8e794fa848ad8e61ac330b2886b19e45",
+    "analyst": "26bae589256cc62815ad7c6585d04ff3df0dcab20b81867a5156eea32f5f808a",
     "report_writer": "7afba20e057a254224ff648837bf3eb0f85cc1459c11074d15ff140dfcd1f881",
 }
 

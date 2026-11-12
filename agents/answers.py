@@ -99,6 +99,35 @@ def _run_tool(fn, file_path: str, file_name: Optional[str], **args) -> str:
 
 TOOL_ERRORS = ("SECURITY_ERROR", "PROCESSING_ERROR", "ERROR")
 READ_FAILED = "The file could not be read"
+CHART_PLACEHOLDER = "Chart generated and shown to the user. (Image omitted from model context.)"
+
+# The tool each agent must run on each route for the answer to be checkable
+# (L1/L2). The Writer has no tools.
+REQUIRED_TOOLS: dict[str, dict[str, str]] = {
+    "quality": {"data_scout": "data_quality_report"},
+    "stats": {"data_scout": "data_quality_report", "analyst": "analyze_csv"},
+    "chart": {"data_scout": "data_quality_report", "analyst": "generate_chart"},
+    "summary": {"data_scout": "data_quality_report", "analyst": "analyze_csv"},
+}
+# Tools the flow runs in code when the agent skipped them. A chart is not
+# drawn by code: a skipped generate_chart leaves the answer unverifiable.
+BACKSTOP_TOOLS = ("data_quality_report", "analyze_csv")
+
+
+def run_backstop(tool: str, file_path: str, file_name: Optional[str],
+                 state: dict) -> tuple[str, dict]:
+    """(tool output, state it wrote) for a route tool the agent skipped (L1).
+
+    The tool function runs in code (no model call) with a stand-in context
+    whose state starts from `state`, so scout_result / analyst_result are
+    written the same way an ADK tool call writes them."""
+    from agents import tools
+    from security.guardrails import injection_guardrail
+
+    ctx = SimpleNamespace(state={**state, "file_path": file_path, "file_name": file_name})
+    out = getattr(tools, tool)(file_name or "", tool_context=ctx)
+    written = {k: v for k, v in ctx.state.items() if k not in ("file_path", "file_name")}
+    return injection_guardrail.redact(out)[0], written
 
 
 def _failed(text: Optional[str]) -> Optional[str]:

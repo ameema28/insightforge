@@ -39,8 +39,10 @@ def _scripted_pipeline_factory(real_cls, analyst_text="analyst says hi"):
 
 
 def _file_in(llm_request) -> str:
-    first = llm_request.contents[0].parts[0].text
-    return first.split("(File:")[1].rsplit(")", 1)[0].strip()
+    # the user message, or (an agent after another agent) its instruction
+    from agents.offline_llm import _current_turn
+
+    return _current_turn(llm_request)[1]
 
 
 @pytest.fixture

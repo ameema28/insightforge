@@ -19,6 +19,7 @@ PIPELINE NOTES (set by the router for this question):
 
 ANALYST_SUFFIX = """
 PIPELINE NOTES (set by the router for this question):
+The user's question: {question?} (File: {file_name?})
 {analyst_task?}
 The Data Scout has already profiled the file. Use these findings instead of profiling it again:
 {scout_handoff?}

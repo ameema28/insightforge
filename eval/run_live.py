@@ -135,11 +135,16 @@ def main(argv: list[str] | None = None) -> int:
             summary[s] = run_split(s, pipe, pause_seconds=pause, before_question=budget.allow)
     summary["calls_used"] = budget.used
     summary["questions_not_run"] = budget.stopped
+    # questions where the flow ran a route tool the model skipped (L1)
+    summary["backstop_questions"] = sum((summary[s].get("metrics") or {})
+                                        .get("backstop_questions", 0) for s in sets)
     Path(args.out).write_text(json.dumps(summary, indent=2), encoding="utf-8")
     for s in sets:
         strict = (f", strict {summary[s]['passed_strict']}/{summary[s]['n']}"
                   if "passed_strict" in summary[s] else "")
         print(f"{s}: {summary[s]['passed']}/{summary[s]['n']} passed{strict}")
+    print(f"Questions where a skipped tool was run by the flow: "
+          f"{summary['backstop_questions']}.")
     print(f"Model calls used: {budget.used} of {args.max_calls}.")
     return 0
 

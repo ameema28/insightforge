@@ -26,7 +26,16 @@ from google.adk.events import Event, EventActions
 from google.adk.utils.context_utils import Aclosing
 from google.genai import types
 
-from agents.answers import compose, headline, not_available, tidy, variant_note
+from agents.answers import (
+    BACKSTOP_TOOLS,
+    REQUIRED_TOOLS,
+    compose,
+    headline,
+    not_available,
+    run_backstop,
+    tidy,
+    variant_note,
+)
 from agents.columns import file_roles
 from agents.handoff import analyst_handoff, scout_handoff
 from agents.pipeline_prompts import TASKS, tasks_for
@@ -72,13 +81,16 @@ class InsightForgeFlow(BaseAgent):
         roles = file_roles(ctx.session.state.get("file_path"))
         return route_question(question_of(ctx), roles.get("columns", []), roles)
 
-    async def run_agent(self, ctx: InvocationContext, name: str, seen: dict, reply: dict):
-        """Run one sub-agent; collect the state changes its events carry and
-        its last text reply (reply["text"])."""
+    async def run_agent(self, ctx: InvocationContext, name: str, seen: dict, reply: dict,
+                        ran: Optional[set] = None):
+        """Run one sub-agent; collect the state changes its events carry, its
+        last text reply (reply["text"]) and the tools it ran (`ran`)."""
         async with Aclosing(self.agent(name).run_async(ctx)) as agen:
             async for event in agen:
                 if event.actions and event.actions.state_delta:
                     seen.update(event.actions.state_delta)
+                if ran is not None and event.author == name:
+                    ran.update((name, r.name) for r in event.get_function_responses())
                 if event.author == name and event.content and event.content.parts \
                         and not event.partial:
                     said = "".join(p.text for p in event.content.parts
@@ -116,10 +128,17 @@ class InsightForgeFlow(BaseAgent):
             return
         seen: dict = {}
         reply: dict = {}
+        ran: set = set()  # (agent, tool) pairs that ran this question
+        backstops: list = []
         for name in route.agents:
             reply = {}
-            async for event in self.run_agent(ctx, name, seen, reply):
+            async for event in self.run_agent(ctx, name, seen, reply, ran):
                 yield event
+            update = self.backstop(route.intent, name, ran, seen, ctx)
+            if update:
+                backstops.append({"agent": name, "tool": REQUIRED_TOOLS[route.intent][name]})
+                yield state_event(self.name, ctx.invocation_id,
+                                  {**update, "tool_backstop": list(backstops)})
             handoff = self.handoff_after(name, seen, ctx)
             if handoff:
                 yield state_event(self.name, ctx.invocation_id, handoff)
@@ -170,6 +189,27 @@ class InsightForgeFlow(BaseAgent):
             "final_answer": final,
             "evidence": [str(e) for e in evidence if isinstance(e, str)],
             "verifier_feedback": None})
+
+    @staticmethod
+    def backstop(intent: str, name: str, ran: set, seen: dict,
+                 ctx: InvocationContext) -> Optional[dict]:
+        """L1: the agent skipped its route tool -> run it in code (0 model
+        calls). Returns the state it wrote plus this question's evidence with
+        the output added, or None (tool ran, no backstop for it, or it failed)."""
+        tool = REQUIRED_TOOLS.get(intent, {}).get(name)
+        if tool is None or (name, tool) in ran or tool not in BACKSTOP_TOOLS:
+            return None
+        state = ctx.session.state
+        try:
+            out, written = run_backstop(
+                tool, state.get("file_path"), state.get("file_name"),
+                {k: seen.get(k, state.get(k)) for k in ("scout_result", "analyst_result")})
+        except Exception:
+            return None
+        ran.add((name, tool))
+        update = {**written, "evidence": [*(seen.get("evidence") or []), out]}
+        seen.update(update)
+        return update
 
     @staticmethod
     def handoff_after(name: str, seen: dict, ctx: InvocationContext) -> dict:

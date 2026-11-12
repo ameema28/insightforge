@@ -16,6 +16,7 @@ No language model is involved, and nothing here generates free text.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 from google.adk.models.base_llm import BaseLlm
@@ -47,7 +48,15 @@ def _current_turn(llm_request) -> tuple[str, str, list[types.Content]]:
             if "(File:" in t and not t.lstrip().startswith("For context"):
                 question, _, rest = t.partition("(File:")
                 return question.strip(), rest.rsplit(")", 1)[0].strip(), contents[i + 1:]
+    # An agent that starts after another agent's reply (include_contents="none")
+    # has no user message in its contents; its instruction carries the question.
+    m = _QUESTION_LINE.search(system_text(llm_request))
+    if m:
+        return m.group("q").strip(), m.group("f").strip(), contents
     return "", "", contents
+
+
+_QUESTION_LINE = re.compile(r"^The user's question: (?P<q>.*) \(File: (?P<f>[^\n]*)\)$", re.M)
 
 
 def _tool_results(turn: list[types.Content]) -> dict[str, str]:
